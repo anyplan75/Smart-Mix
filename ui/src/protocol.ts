@@ -75,6 +75,10 @@ export interface UiLightSyncState {
   lightConnected: boolean;
   lightClientCount: number;
   lightWsUrl: string;
+  bpm: number;
+  musicState: 'PLAYING' | 'TALK_CALM' | 'OFF';
+  musicReason: string;
+  inputMode: 'multitrack' | 'stereo-meters';
 }
 
 export interface UiLightStateMessage {

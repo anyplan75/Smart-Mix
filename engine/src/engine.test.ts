@@ -70,7 +70,9 @@ import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from './simulator/mock-audio.js
 import {
   CHORUS_PRESET_COOLDOWN_MS,
   LightRuleEngine,
+  TALK_CALM_HOLD_MS,
 } from './audio/light-rule-engine.js';
+import { resolveLightInputMode } from './audio/multitrack-analyzer.js';
 import {
   LIGHT_SEND_LIMIT_PER_SEC,
   LightBridge,
@@ -984,7 +986,7 @@ describe('조명용 오디오 분석', () => {
   it('조명 신호 값은 0과 1 사이로 자른다', () => {
     const pulse: LightPulseMessage = {
       type: 'LIGHT_PULSE',
-      ruleId: 'kick',
+      targetGroup: 'LOW_HIT',
       intensity: clampUnit(1.4),
       durationMs: 120,
     };
@@ -1132,18 +1134,20 @@ describe('조명 규칙과 전송', () => {
     engine.setEnabled(true);
     const channels = analyzeMockWindow(new MockAudioDevice());
     const messages = engine.evaluate(channels, 1000);
-    assert.equal(messages.some((item) => item.type === 'LIGHT_PULSE' && item.ruleId === 'kick-pulse'), true);
+    const pulse = messages.find((item) => item.type === 'LIGHT_PULSE');
+    assert.ok(pulse && pulse.type === 'LIGHT_PULSE');
+    assert.equal(pulse.targetGroup, 'LOW_HIT');
   });
 
-  it('가상 건반 음높낮이를 색상 값으로 바꾼다', () => {
+  it('가상 건반 스펙트럼 무게중심을 색상 값으로 바꾼다', () => {
     const mock = new MockAudioDevice();
     mock.read(ANALYSIS_SAMPLE_RATE / 10);
     const engine = new LightRuleEngine();
     engine.setEnabled(true);
     const messages = engine.evaluate(analyzeMockWindow(mock), 1200);
-    const color = messages.find((item) => item.type === 'LIGHT_COLOR_SHIFT');
+    const color = messages.find((item) => item.type === 'LIGHT_COLOR_SHIFT' && item.source === 'KEYS_CENTROID');
     assert.ok(color && color.type === 'LIGHT_COLOR_SHIFT');
-    assert.ok(color.pitchHz >= 130 && color.pitchHz <= 1046);
+    assert.equal(color.source, 'KEYS_CENTROID');
     assert.ok(color.normalizedValue >= 0 && color.normalizedValue <= 1);
   });
 
@@ -1159,7 +1163,7 @@ describe('조명 규칙과 전송', () => {
     const ready = engine.evaluate(loud, 1200);
     const preset = ready.find((item) => item.type === 'LIGHT_PRESET_TRIGGER');
     assert.ok(preset && preset.type === 'LIGHT_PRESET_TRIGGER');
-    assert.equal(preset.presetName, 'CHORUS_BRIGHT');
+    assert.equal(preset.mood, 'CHORUS_BRIGHT');
   });
 
   it('후렴 프리셋은 4초 동안 다시 실행하지 않는다', () => {
@@ -1232,9 +1236,9 @@ describe('조명 규칙과 전송', () => {
     await bridge.start();
     bridge.setEnabled(true);
     try {
-      const burst: LightMessage[] = Array.from({ length: 40 }, (_, index) => ({
+      const burst: LightMessage[] = Array.from({ length: 40 }, () => ({
         type: 'LIGHT_PULSE',
-        ruleId: `pulse-${index}`,
+        targetGroup: 'LOW_HIT',
         intensity: 0.5,
         durationMs: 80,
       }));
@@ -1261,9 +1265,9 @@ describe('조명 규칙과 전송', () => {
         received.push(JSON.parse(String(data)) as LightMessage);
       });
       const payload: LightMessage[] = [
-        { type: 'LIGHT_PULSE', ruleId: 'kick-pulse', intensity: 0.8, durationMs: 120 },
-        { type: 'LIGHT_COLOR_SHIFT', ruleId: 'keys-color', pitchHz: 261.63, normalizedValue: 0.14 },
-        { type: 'LIGHT_PRESET_TRIGGER', presetName: 'CHORUS_BRIGHT', fadeMs: 300 },
+        { type: 'LIGHT_PULSE', targetGroup: 'LOW_HIT', intensity: 0.8, durationMs: 120 },
+        { type: 'LIGHT_COLOR_SHIFT', source: 'KEYS_CENTROID', normalizedValue: 0.14 },
+        { type: 'LIGHT_PRESET_TRIGGER', mood: 'CHORUS_BRIGHT', fadeMs: 300 },
       ];
       const sent = await bridge.send(payload);
       assert.equal(sent, 3);
@@ -1330,6 +1334,75 @@ describe('조명 규칙과 전송', () => {
       await bridge.stop();
     }
   });
+
+  it('악기 없이 목소리만 2초 이어지면 멘트 상태를 만든다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    engine.evaluate(talkFrame(0.6, 0.7), 0);
+    const early = engine.evaluate(talkFrame(0.6, 0.05), 1000);
+    assert.equal(early.some((item) => item.type === 'MUSIC_STATE' && item.state === 'TALK_CALM'), false);
+    const ready = engine.evaluate(talkFrame(0.6, 0.05), 1000 + TALK_CALM_HOLD_MS);
+    assert.equal(ready.some((item) => item.type === 'MUSIC_STATE' && item.state === 'TALK_CALM'), true);
+    const back = engine.evaluate(talkFrame(0.6, 0.7), 1000 + TALK_CALM_HOLD_MS + 50);
+    assert.equal(back.some((item) => item.type === 'MUSIC_STATE' && item.state === 'PLAYING'), true);
+  });
+
+  it('연동을 끄면 꺼짐 상태를 알린다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    engine.evaluate(analyzeMockWindow(new MockAudioDevice()), 1000);
+    engine.setEnabled(false);
+    const messages = engine.evaluate(analyzeMockWindow(new MockAudioDevice()), 1100);
+    assert.equal(messages.some((item) => item.type === 'MUSIC_STATE' && item.state === 'OFF'), true);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_PULSE'), false);
+  });
+
+  it('XR16 메인 2채널은 미터와 합치는 방식으로 고른다', () => {
+    assert.equal(resolveLightInputMode('XR16', 2), 'stereo-meters');
+    assert.equal(resolveLightInputMode('UI12', 2), 'stereo-meters');
+    assert.equal(resolveLightInputMode('M32', 32), 'multitrack');
+    assert.equal(resolveLightInputMode('XR16', 8), 'multitrack');
+  });
+
+  it('수동 조작이 오면 해당 신호를 보류하고, 시간이 지나면 다시 보낸다', async () => {
+    const bridge = new LightBridge({ host: '127.0.0.1', wsPort: 19170, oscHost: '127.0.0.1', oscPort: 19171 });
+    await bridge.start();
+    bridge.setEnabled(true);
+    const socket = new WebSocket('ws://127.0.0.1:19170');
+    const received: LightMessage[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => resolve());
+        socket.once('error', reject);
+      });
+      socket.on('message', (data) => {
+        received.push(JSON.parse(String(data)) as LightMessage);
+      });
+      socket.send(
+        JSON.stringify({
+          type: 'MANUAL_OVERRIDE',
+          active: true,
+          targetZones: ['LOW_HIT'],
+          durationSec: 0.3,
+        }),
+      );
+      await waitMs(40);
+      const held = await bridge.send([
+        { type: 'LIGHT_PULSE', targetGroup: 'LOW_HIT', intensity: 0.8, durationMs: 120 },
+      ]);
+      assert.equal(held, 0);
+      await waitMs(350);
+      const resumed = await bridge.send([
+        { type: 'LIGHT_PULSE', targetGroup: 'LOW_HIT', intensity: 0.8, durationMs: 120 },
+      ]);
+      assert.equal(resumed, 1);
+      await waitMs(80);
+      assert.equal(received.some((item) => item.type === 'LIGHT_PULSE'), true);
+    } finally {
+      socket.close();
+      await bridge.stop();
+    }
+  });
 });
 
 function analyzeMockWindow(mock: MockAudioDevice): ChannelAnalysis[] {
@@ -1347,12 +1420,21 @@ function analyzeMockWindow(mock: MockAudioDevice): ChannelAnalysis[] {
   );
 }
 
+function talkFrame(leader: number, instruments: number): ChannelAnalysis[] {
+  return [
+    { channel: 1, bandDb: instruments > 0.2 ? -20 : -80, pitchHz: 0, envelope: instruments, centroidHz: 70, centroidNorm: 0, onset: false },
+    { channel: 2, bandDb: -18, pitchHz: 220, envelope: leader, centroidHz: 220, centroidNorm: 0.1, onset: false },
+    { channel: 3, bandDb: instruments > 0.2 ? -16 : -80, pitchHz: 0, envelope: instruments, centroidHz: 90, centroidNorm: 0, onset: false },
+    { channel: 5, bandDb: instruments > 0.2 ? -22 : -80, pitchHz: 0, envelope: instruments, centroidHz: 261, centroidNorm: 0.14, onset: false },
+  ];
+}
+
 function chorusFrame(leader: number, drums: number): ChannelAnalysis[] {
   return [
-    { channel: 1, bandDb: -20, pitchHz: 70, envelope: drums },
-    { channel: 2, bandDb: -18, pitchHz: 220, envelope: leader },
-    { channel: 3, bandDb: -16, pitchHz: 90, envelope: drums },
-    { channel: 5, bandDb: -22, pitchHz: 261.63, envelope: 0.4 },
+    { channel: 1, bandDb: -20, pitchHz: 70, envelope: drums, centroidHz: 70, centroidNorm: 0, onset: drums > 0.3 },
+    { channel: 2, bandDb: -18, pitchHz: 220, envelope: leader, centroidHz: 220, centroidNorm: 0.1, onset: false },
+    { channel: 3, bandDb: -16, pitchHz: 90, envelope: drums, centroidHz: 90, centroidNorm: 0, onset: drums > 0.3 },
+    { channel: 5, bandDb: -22, pitchHz: 261.63, envelope: 0.4, centroidHz: 261.63, centroidNorm: 0.14, onset: false },
   ];
 }
 

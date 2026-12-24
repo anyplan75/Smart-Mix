@@ -14,18 +14,25 @@ interface LightSyncPanelProps {
   send: (payload: unknown) => void;
 }
 
+const MUSIC_LABEL: Record<string, string> = {
+  PLAYING: '연주 중',
+  TALK_CALM: '멘트',
+  OFF: '꺼짐',
+};
+
 export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
   const [open, setOpen] = useState(true);
   const performer = view.permissionMode === 'performer';
   const light = view.lightSync;
   const url = light.lightWsUrl || `ws://${window.location.hostname || '127.0.0.1'}:9102`;
+  const musicLabel = MUSIC_LABEL[light.musicState] ?? light.musicState;
 
   return (
     <section className="rounded-xl bg-[#181B22] p-4" data-testid="light-panel">
       <button
         type="button"
         data-testid="light-panel-toggle"
-        className="flex w-full items-center justify-between rounded-md bg-[#0F1115] px-4 text-left text-lg font-semibold text-violet-300"
+        className="flex min-h-11 w-full items-center justify-between rounded-md bg-[#0F1115] px-4 text-left text-lg font-semibold text-violet-300"
         onClick={() => setOpen((prev) => !prev)}
       >
         <span>스마트 라이트 연동</span>
@@ -39,7 +46,7 @@ export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
             data-testid="light-sync-switch"
             aria-pressed={light.enabled}
             onClick={() => send({ type: 'UI_SET_LIGHT_SYNC', enabled: !light.enabled })}
-            className={`rounded-lg px-4 text-base font-semibold ${
+            className={`min-h-11 rounded-lg px-4 text-base font-semibold ${
               light.enabled ? 'bg-violet-400 text-black' : 'bg-red-500 text-white'
             }`}
           >
@@ -49,6 +56,33 @@ export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
             끄면 비상 차단처럼 조명 송신이 바로 멈춥니다. 설교·영상 스타일에서는 켜도 나가지 않습니다.
           </p>
 
+          <div className="flex flex-wrap gap-2" data-testid="light-status-badges">
+            <span
+              data-testid="light-bpm-badge"
+              className="rounded-full bg-[#0F1115] px-3 py-2 text-sm font-semibold text-cyan-300"
+            >
+              BPM {light.bpm > 0 ? Math.round(light.bpm) : '—'}
+            </span>
+            <span
+              data-testid="light-music-state-badge"
+              data-state={light.musicState}
+              className={`rounded-full px-3 py-2 text-sm font-semibold ${
+                light.musicState === 'PLAYING'
+                  ? 'bg-emerald-500 text-black'
+                  : light.musicState === 'TALK_CALM'
+                    ? 'bg-amber-400 text-black'
+                    : 'bg-slate-600 text-slate-100'
+              }`}
+            >
+              {musicLabel}
+            </span>
+          </div>
+          {light.musicReason ? (
+            <p className="text-sm text-slate-400" data-testid="light-music-reason">
+              {light.musicReason}
+            </p>
+          ) : null}
+
           <label className="flex flex-col gap-2 text-sm text-slate-300">
             입력 장치
             <select
@@ -56,7 +90,7 @@ export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
               disabled={performer}
               value={light.deviceId}
               onChange={(event) => send({ type: 'UI_SET_LIGHT_DEVICE', deviceId: event.target.value })}
-              className="rounded-md border border-white/10 bg-[#0F1115] px-3 text-slate-100"
+              className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3 text-slate-100"
             >
               {light.devices.map((device) => (
                 <option key={device.id} value={device.id}>
@@ -79,7 +113,7 @@ export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
                     onClick={() =>
                       send({ type: 'UI_SET_LIGHT_RULE', ruleId: rule.id, enabled: !rule.enabled })
                     }
-                    className={`rounded-md px-3 text-sm font-semibold ${
+                    className={`min-h-11 rounded-md px-3 text-sm font-semibold ${
                       rule.enabled ? 'bg-cyan-400 text-black' : 'bg-slate-700 text-slate-100'
                     }`}
                   >
@@ -97,7 +131,7 @@ export function LightSyncPanel({ view, send }: LightSyncPanelProps) {
                     style={{ width: `${Math.round(Math.max(0, Math.min(1, rule.level)) * 100)}%` }}
                   />
                 </div>
-                <label className="mt-2 flex items-center gap-3 text-sm text-slate-400">
+                <label className="mt-2 flex min-h-11 items-center gap-3 text-sm text-slate-400">
                   감도
                   <input
                     type="range"

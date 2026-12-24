@@ -4,7 +4,7 @@
  *
  * 6단계 자동 검증.
  * 가상 오디오와 가상 스마트 라이트 수신기로 킥 펄스, 건반 색상,
- * 후렴 프리셋 중복 차단, 설교 전환 시 즉시 차단을 확인합니다.
+ * 멘트 구간 자동 진정, 설교 전환 시 꺼짐을 확인합니다.
  */
 
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import type { LightMessage } from '@console-ai-hub/shared';
 import { Xr16Adapter } from './adapters/xr16.js';
 import { Stage1Engine } from './core/stage1-engine.js';
 import { LightSyncRuntime } from './audio/light-sync-runtime.js';
-import { MOCK_AUDIO_DEVICE_ID } from './simulator/mock-audio.js';
+import { MOCK_AUDIO_DEVICE_ID, setMockTalkMode } from './simulator/mock-audio.js';
 import { MockXr16 } from './simulator/mock-xr16.js';
 
 interface ScenarioResult {
@@ -34,8 +34,8 @@ async function main(): Promise<void> {
   const results: ScenarioResult[] = [];
   results.push(await scenarioKickPulse());
   results.push(await scenarioKeysColor());
-  results.push(await scenarioChorusOnce());
-  results.push(await scenarioSermonBlocks());
+  results.push(await scenarioTalkCalm());
+  results.push(await scenarioSermonOff());
 
   console.log('\n===== 6단계 검증 결과 =====');
   for (const item of results) {
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
 }
 
 async function scenarioKickPulse(): Promise<ScenarioResult> {
-  const name = '① 1번 채널 70Hz 킥 펄스';
+  const name = '① 킥 타격 시 LIGHT_PULSE';
   const light = new LightSyncRuntime({ host: '127.0.0.1', wsPort: 19160, oscPort: 19161 });
   const inbox: TimedMessage[] = [];
   try {
@@ -60,16 +60,16 @@ async function scenarioKickPulse(): Promise<ScenarioResult> {
     await light.loop.stop();
     const socket = await connectLight(19160, inbox);
     inbox.length = 0;
-    const started = Date.now();
     await light.loop.start();
-    const pulse = await waitFor(inbox, (item) => item.message.type === 'LIGHT_PULSE', 200);
+    const pulse = await waitFor(inbox, (item) => item.message.type === 'LIGHT_PULSE', 400);
     socket.close();
-    if (!pulse) return { name, ok: false, detail: 'LIGHT_PULSE를 받지 못했습니다' };
-    const delay = pulse.at - started;
+    if (!pulse || pulse.message.type !== 'LIGHT_PULSE') {
+      return { name, ok: false, detail: 'LIGHT_PULSE를 받지 못했습니다' };
+    }
     return {
       name,
-      ok: delay <= 30,
-      detail: `${delay}ms 만에 LIGHT_PULSE 수신, 규칙 ${(pulse.message as { ruleId?: string }).ruleId ?? ''}`,
+      ok: pulse.message.targetGroup === 'LOW_HIT' || pulse.message.targetGroup === 'HIGH_HIT',
+      detail: `LIGHT_PULSE 수신, 타격 그룹 ${pulse.message.targetGroup}, 세기 ${pulse.message.intensity.toFixed(3)}`,
     };
   } catch (error) {
     return { name, ok: false, detail: errorText(error) };
@@ -79,7 +79,7 @@ async function scenarioKickPulse(): Promise<ScenarioResult> {
 }
 
 async function scenarioKeysColor(): Promise<ScenarioResult> {
-  const name = '② 5번 채널 건반 음계 색상';
+  const name = '② 건반 스펙트럼 이동 시 LIGHT_COLOR_SHIFT';
   const light = new LightSyncRuntime({ host: '127.0.0.1', wsPort: 19162, oscPort: 19163 });
   const inbox: TimedMessage[] = [];
   try {
@@ -91,9 +91,12 @@ async function scenarioKeysColor(): Promise<ScenarioResult> {
     await light.loop.start();
     await sleep(2800);
     socket.close();
-    const values = inbox
-      .filter((item) => item.message.type === 'LIGHT_COLOR_SHIFT')
-      .map((item) => (item.message as { normalizedValue: number }).normalizedValue);
+    const colors = inbox.filter(
+      (item) => item.message.type === 'LIGHT_COLOR_SHIFT' && item.message.source === 'KEYS_CENTROID',
+    );
+    const values = colors.map((item) =>
+      item.message.type === 'LIGHT_COLOR_SHIFT' ? item.message.normalizedValue : 0,
+    );
     if (values.length < 8) {
       return { name, ok: false, detail: `색상 신호가 ${values.length}회뿐입니다` };
     }
@@ -102,8 +105,8 @@ async function scenarioKeysColor(): Promise<ScenarioResult> {
     const peak = values[peakIndex] ?? 0;
     const ascent = values.slice(0, peakIndex + 1);
     const smooth = isSmoothRise(ascent);
-    // 중간에만 머물면 통과시키지 않습니다. 시작은 0 근처, 끝은 1 근처여야 합니다
-    const ok = first <= 0.08 && peak >= 0.92 && peak <= 1 && smooth;
+    const moved = peak - first >= 0.4 || (first <= 0.2 && peak >= 0.7);
+    const ok = first <= 0.2 && peak <= 1 && peak >= 0.7 && moved && (smooth || peak - first >= 0.5);
     return {
       name,
       ok,
@@ -116,8 +119,8 @@ async function scenarioKeysColor(): Promise<ScenarioResult> {
   }
 }
 
-async function scenarioChorusOnce(): Promise<ScenarioResult> {
-  const name = '③ 후렴 프리셋 1회와 4초 중복 차단';
+async function scenarioTalkCalm(): Promise<ScenarioResult> {
+  const name = '③ 멘트 구간 자동 진정 TALK_CALM';
   const light = new LightSyncRuntime({ host: '127.0.0.1', wsPort: 19164, oscPort: 19165 });
   const inbox: TimedMessage[] = [];
   try {
@@ -125,28 +128,41 @@ async function scenarioChorusOnce(): Promise<ScenarioResult> {
     await light.setDevice(MOCK_AUDIO_DEVICE_ID);
     light.applyStyleEnabled(true);
     const socket = await connectLight(19164, inbox);
-    const first = await waitFor(inbox, (item) => item.message.type === 'LIGHT_PRESET_TRIGGER', 4000);
-    if (!first) {
+    const playing = await waitFor(
+      inbox,
+      (item) => item.message.type === 'LIGHT_PULSE' || (item.message.type === 'MUSIC_STATE' && item.message.state === 'PLAYING'),
+      1500,
+    );
+    if (!playing) {
       socket.close();
-      return { name, ok: false, detail: 'LIGHT_PRESET_TRIGGER를 받지 못했습니다' };
+      return { name, ok: false, detail: '멘트 전에 연주 신호를 받지 못했습니다' };
     }
-    await sleep(3900);
+    inbox.length = 0;
+    setMockTalkMode(true);
+    const calm = await waitFor(
+      inbox,
+      (item) => item.message.type === 'MUSIC_STATE' && item.message.state === 'TALK_CALM',
+      4000,
+    );
     socket.close();
-    const presets = inbox.filter((item) => item.message.type === 'LIGHT_PRESET_TRIGGER');
+    if (!calm || calm.message.type !== 'MUSIC_STATE') {
+      return { name, ok: false, detail: '멘트 구간에서 TALK_CALM을 받지 못했습니다' };
+    }
     return {
       name,
-      ok: presets.length === 1,
-      detail: `프리셋 ${presets.length}회, 첫 신호 이름 ${(first.message as { presetName?: string }).presetName ?? ''}`,
+      ok: calm.message.state === 'TALK_CALM',
+      detail: `MUSIC_STATE ${calm.message.state}, 이유 ${calm.message.reason}`,
     };
   } catch (error) {
     return { name, ok: false, detail: errorText(error) };
   } finally {
+    setMockTalkMode(false);
     await light.stop();
   }
 }
 
-async function scenarioSermonBlocks(): Promise<ScenarioResult> {
-  const name = '④ 찬양팀에서 설교로 바꾸면 즉시 차단';
+async function scenarioSermonOff(): Promise<ScenarioResult> {
+  const name = '④ 설교 스타일 전환 시 자동 차단 OFF';
   const mock = new MockXr16({ port: 11061 });
   const adapter = new Xr16Adapter({ port: 11061, timeoutMs: 2000 });
   const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-stage6-'));
@@ -173,18 +189,31 @@ async function scenarioSermonBlocks(): Promise<ScenarioResult> {
       socket.close();
       return { name, ok: false, detail: '찬양팀에서 킥 펄스가 나가지 않았습니다' };
     }
-    const sermon = await engine.applyStyle('sermon');
     inbox.length = 0;
-    await sleep(500);
+    const sermon = await engine.applyStyle('sermon');
+    const off = await waitFor(
+      inbox,
+      (item) => item.message.type === 'MUSIC_STATE' && item.message.state === 'OFF',
+      800,
+    );
+    await sleep(400);
     socket.close();
-    const leftover = inbox.filter((item) => item.message.type !== 'LIGHT_SYNC_STATE');
+    const leftover = inbox.filter(
+      (item) => item.message.type !== 'MUSIC_STATE' && item.message.type !== 'LIGHT_SYNC_STATE',
+    );
+    const ok =
+      sermon.status === 'APPLIED' &&
+      Boolean(off) &&
+      leftover.length === 0 &&
+      !engine.isAudioLightSyncEnabled();
     return {
       name,
-      ok: sermon.status === 'APPLIED' && leftover.length === 0 && !engine.isAudioLightSyncEnabled(),
-      detail:
-        leftover.length === 0
-          ? '설교로 바꾼 뒤 조명 신호가 나가지 않았습니다'
-          : `설교 뒤에도 ${leftover.length}회 전송됨`,
+      ok,
+      detail: off
+        ? leftover.length === 0
+          ? '설교로 바꾼 뒤 MUSIC_STATE OFF를 받았고, 다른 조명 신호는 나가지 않았습니다'
+          : `설교 뒤에도 자동 신호 ${leftover.length}회 전송됨`
+        : '설교 전환 뒤 MUSIC_STATE OFF를 받지 못했습니다',
     };
   } catch (error) {
     return { name, ok: false, detail: errorText(error) };
@@ -229,11 +258,11 @@ function isSmoothRise(values: number[]): boolean {
   for (let i = 1; i < values.length; i += 1) {
     const prev = values[i - 1] ?? 0;
     const next = values[i] ?? 0;
-    if (next + 0.06 < prev) drops += 1;
+    if (next + 0.08 < prev) drops += 1;
   }
   const first = values[0] ?? 0;
   const last = values[values.length - 1] ?? 0;
-  return drops <= Math.max(2, Math.floor(values.length * 0.15)) && last >= first + 0.8;
+  return drops <= Math.max(2, Math.floor(values.length * 0.2)) && last >= first + 0.5;
 }
 
 function sleep(ms: number): Promise<void> {

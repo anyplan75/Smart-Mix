@@ -78,6 +78,10 @@ const emptyState: EngineViewState = {
     lightConnected: false,
     lightClientCount: 0,
     lightWsUrl: '',
+    bpm: 0,
+    musicState: 'OFF',
+    musicReason: '연동이 꺼져 있습니다',
+    inputMode: 'multitrack',
   },
 };
 

@@ -4,13 +4,13 @@
  *
  * 조명 신호를 스마트 라이트로 보냅니다.
  * WebSocket 9102와 OSC(UDP)를 같이 쓰며, 초당 최대 30회만 보냅니다.
- * 연동이 꺼져 있거나 killSwitch가 켜져 있으면 보내지 않습니다.
+ * 연동이 꺼져 있으면 꺼짐 상태만 보내고, 수동 조작 중에는 해당 신호를 잠시 보류합니다.
  */
 
 import { createSocket, type Socket } from 'node:dgram';
 import { Client } from 'node-osc';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { LightMessage } from '@console-ai-hub/shared';
+import type { LightMessage, ManualOverrideMessage } from '@console-ai-hub/shared';
 
 /** 조명 WebSocket 기본 포트 */
 export const LIGHT_WS_PORT = 9102;
@@ -24,6 +24,11 @@ export interface LightBridgeOptions {
   wsPort?: number;
   oscHost?: string;
   oscPort?: number;
+}
+
+interface OverrideHold {
+  zones: string[];
+  untilMs: number;
 }
 
 /**
@@ -41,6 +46,7 @@ export class LightBridge {
   private enabled = false;
   private killSwitch = false;
   private readonly sentAt: number[] = [];
+  private override: OverrideHold | null = null;
 
   constructor(options: LightBridgeOptions = {}) {
     this.host = options.host ?? '0.0.0.0';
@@ -84,6 +90,24 @@ export class LightBridge {
     return this.clients.size;
   }
 
+  /** 시험과 화면에서 수동 조작 보류가 남았는지 봅니다 */
+  isOverrideActive(nowMs = Date.now()): boolean {
+    this.expireOverride(nowMs);
+    return this.override !== null;
+  }
+
+  /** 스마트 라이트가 보낸 수동 조작 신호를 받습니다 */
+  applyManualOverride(message: ManualOverrideMessage, nowMs = Date.now()): void {
+    if (!message.active || message.durationSec <= 0) {
+      this.override = null;
+      return;
+    }
+    this.override = {
+      zones: message.targetZones.map((item) => item.trim()).filter(Boolean),
+      untilMs: nowMs + message.durationSec * 1000,
+    };
+  }
+
   async start(): Promise<void> {
     if (this.server) return;
     const server = new WebSocketServer({ host: this.host, port: this.wsPort });
@@ -94,6 +118,9 @@ export class LightBridge {
     });
     server.on('connection', (socket) => {
       this.clients.add(socket);
+      socket.on('message', (data) => {
+        this.handleInbound(String(data));
+      });
       socket.on('close', () => {
         this.clients.delete(socket);
       });
@@ -113,16 +140,20 @@ export class LightBridge {
       await this.osc.close();
       this.osc = null;
     }
+    this.override = null;
   }
 
   /**
    * 조명 신호를 보냅니다.
-   * 꺼져 있거나 비상 정지면 0을 돌려주고, 초당 30회를 넘기면 남는 신호는 버립니다.
+   * 꺼져 있으면 음악 상태만 보내고, 비상 정지면 보내지 않습니다.
+   * 초당 30회를 넘기면 남는 신호는 버립니다.
    */
   async send(messages: LightMessage[]): Promise<number> {
-    if (!this.enabled || this.killSwitch) return 0;
+    this.expireOverride(Date.now());
     let sent = 0;
     for (const message of messages) {
+      if (this.killSwitch && message.type !== 'MUSIC_STATE') continue;
+      if (!this.canSend(message)) continue;
       if (!this.allowSend()) break;
       this.broadcast(message);
       await this.sendOsc(message);
@@ -130,6 +161,45 @@ export class LightBridge {
       sent += 1;
     }
     return sent;
+  }
+
+  private canSend(message: LightMessage): boolean {
+    if (message.type === 'MUSIC_STATE') return true;
+    if (!this.enabled) return false;
+    return !this.isHeld(message);
+  }
+
+  private isHeld(message: LightMessage): boolean {
+    if (!this.override) return false;
+    const zones = this.override.zones;
+    if (zones.length === 0 || zones.includes('*') || zones.includes('ALL')) return true;
+    if (message.type === 'LIGHT_PULSE') return zones.includes(message.targetGroup);
+    if (message.type === 'LIGHT_COLOR_SHIFT') return zones.includes(message.source);
+    if (message.type === 'LIGHT_BPM_SYNC') return zones.includes('BPM') || zones.includes('LIGHT_BPM_SYNC');
+    if (message.type === 'LIGHT_PRESET_TRIGGER') return zones.includes(message.mood);
+    return false;
+  }
+
+  private expireOverride(nowMs: number): void {
+    if (this.override && nowMs >= this.override.untilMs) this.override = null;
+  }
+
+  private handleInbound(text: string): void {
+    try {
+      const parsed = JSON.parse(text) as Partial<ManualOverrideMessage>;
+      if (parsed.type !== 'MANUAL_OVERRIDE') return;
+      if (typeof parsed.active !== 'boolean') return;
+      if (!Array.isArray(parsed.targetZones)) return;
+      if (typeof parsed.durationSec !== 'number') return;
+      this.applyManualOverride({
+        type: 'MANUAL_OVERRIDE',
+        active: parsed.active,
+        targetZones: parsed.targetZones.map((item) => String(item)),
+        durationSec: parsed.durationSec,
+      });
+    } catch {
+      // 스마트 라이트가 보낸 글이 JSON이 아니면 무시합니다
+    }
   }
 
   private allowSend(): boolean {
@@ -150,15 +220,23 @@ export class LightBridge {
   private async sendOsc(message: LightMessage): Promise<void> {
     if (!this.osc) return;
     if (message.type === 'LIGHT_PULSE') {
-      await this.osc.send('/light/pulse', message.ruleId, message.intensity, message.durationMs);
+      await this.osc.send('/light/pulse', message.targetGroup, message.intensity, message.durationMs);
       return;
     }
     if (message.type === 'LIGHT_COLOR_SHIFT') {
-      await this.osc.send('/light/color', message.ruleId, message.pitchHz, message.normalizedValue);
+      await this.osc.send('/light/color', message.source, message.normalizedValue);
       return;
     }
     if (message.type === 'LIGHT_PRESET_TRIGGER') {
-      await this.osc.send('/light/preset', message.presetName, message.fadeMs);
+      await this.osc.send('/light/preset', message.mood, message.fadeMs);
+      return;
+    }
+    if (message.type === 'LIGHT_BPM_SYNC') {
+      await this.osc.send('/light/bpm', message.bpm, message.beatPhase, message.isDownbeat ? 1 : 0);
+      return;
+    }
+    if (message.type === 'MUSIC_STATE') {
+      await this.osc.send('/light/music', message.state, message.reason);
       return;
     }
     await this.osc.send('/light/sync', message.enabled ? 1 : 0, message.activeRuleIds.join(','));

@@ -135,6 +135,12 @@ async function main(): Promise<void> {
       const state = await runtimeRef.engine.getUiState();
       return rolesFromChannels(Object.values(state.channels));
     },
+    readConsoleKind: async () => {
+      if (!runtimeRef) return 'XR16';
+      const state = await runtimeRef.engine.getUiState();
+      return state.kind;
+    },
+    readMeters: () => runtimeRef?.engine.readMeters() ?? {},
   });
   const engine = new Stage1Engine({
     adapter,

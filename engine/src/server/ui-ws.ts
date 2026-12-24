@@ -92,6 +92,10 @@ export interface UiStateMessage {
     lightConnected: boolean;
     lightClientCount: number;
     lightWsUrl: string;
+    bpm: number;
+    musicState: 'PLAYING' | 'TALK_CALM' | 'OFF';
+    musicReason: string;
+    inputMode: 'multitrack' | 'stereo-meters';
   };
 }
 
@@ -531,6 +535,10 @@ export class UiWsServer {
         lightConnected: false,
         lightClientCount: 0,
         lightWsUrl: '',
+        bpm: 0,
+        musicState: 'OFF',
+        musicReason: '연동이 꺼져 있습니다',
+        inputMode: 'multitrack',
       }
     );
   }

@@ -104,6 +104,8 @@ export {
   MOCK_AUDIO_SAMPLE_RATE,
   MOCK_AUDIO_DEVICE_ID,
   KEYBOARD_SCALE_HZ,
+  getLiveMockAudio,
+  setMockTalkMode,
 } from './simulator/mock-audio.js';
 export {
   listAudioDevices,

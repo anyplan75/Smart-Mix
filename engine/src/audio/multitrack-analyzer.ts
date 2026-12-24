@@ -17,6 +17,7 @@ import {
   type LightSyncStateMessage,
 } from '@console-ai-hub/shared';
 import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from '../simulator/mock-audio.js';
+import { channelNumberFromId } from './channel-id.js';
 import {
   USB_CAPTURE_SAMPLE_RATE,
   UsbCaptureSession,
@@ -43,7 +44,16 @@ export interface ChannelAnalysis {
   bandDb: number;
   pitchHz: number;
   envelope: number;
+  /** 스펙트럼 무게중심(Hz). 건반·기타 색에 씁니다 */
+  centroidHz: number;
+  /** 무게중심을 0~1로 옮긴 값 */
+  centroidNorm: number;
+  /** 이번 칸에서 타격이 시작됐는지 */
+  onset: boolean;
 }
+
+/** 콘솔 기종에 따라 개별 채널인지, 메인 2채널+미터인지 고릅니다 */
+export type LightInputMode = 'multitrack' | 'stereo-meters';
 
 export interface EnvelopeState {
   value: number;
@@ -246,6 +256,42 @@ export function bandEnergyDb(
   return 10 * Math.log10(energy + 1e-12);
 }
 
+/** 스펙트럼의 무게중심(Hz). 에너지가 없으면 0 */
+export function spectralCentroidHz(samples: Float32Array, sampleRate: number): number {
+  const spectrum = magnitudeSpectrum(samples);
+  const binHz = sampleRate / samples.length;
+  let weighted = 0;
+  let total = 0;
+  for (let bin = 1; bin < spectrum.length; bin += 1) {
+    const mag = spectrum[bin] ?? 0;
+    const energy = mag * mag;
+    weighted += bin * binHz * energy;
+    total += energy;
+  }
+  if (total <= 1e-12) return 0;
+  return weighted / total;
+}
+
+/** 무게중심을 130~1046Hz 사이에서 0~1로 바꿉니다 */
+export function normalizeCentroid(centroidHz: number): number {
+  if (centroidHz <= 0) return 0;
+  return clampUnit((centroidHz - 130) / (1046 - 130));
+}
+
+/** 기종 이름으로 입력 분석 방식을 고릅니다.
+ * 채널이 3개 이상이면 개별 채널로 봅니다. 가상 8채널도 여기 들어갑니다.
+ * XR16·Ui12처럼 USB가 메인 2채널만 줄 때만 미터와 합칩니다.
+ */
+export function resolveLightInputMode(consoleKind: string, channelCount: number): LightInputMode {
+  if (channelCount > 2) return 'multitrack';
+  const kind = consoleKind.toUpperCase();
+  if (kind.includes('XR16') || kind.includes('UI12') || kind.includes('UI_12')) {
+    return 'stereo-meters';
+  }
+  if (channelCount > 0 && channelCount <= 2) return 'stereo-meters';
+  return 'multitrack';
+}
+
 /** YIN 방식으로 기본 주파수(Hz)를 찾습니다. 못 찾으면 0 */
 export function detectPitchHz(samples: Float32Array, sampleRate: number): number {
   const size = samples.length;
@@ -306,13 +352,69 @@ export function analyzeChannel(
   envelope: EnvelopeState,
   attackMs: number,
   releaseMs: number,
+  options: { detectPitch?: boolean; previousEnvelope?: number } = {},
 ): ChannelAnalysis {
   const bandDb = bandEnergyDb(samples, sampleRate, band.lowHz, band.highHz);
-  const pitchHz = detectPitchHz(samples, sampleRate);
+  const pitchHz = options.detectPitch === false ? 0 : detectPitchHz(samples, sampleRate);
+  const centroidHz = spectralCentroidHz(samples, sampleRate);
   const peak = peakLevel(samples);
   const dtMs = (samples.length / sampleRate) * 1000;
+  const previous = options.previousEnvelope ?? envelope.value;
   const level = followEnvelope(envelope, peak, dtMs, attackMs, releaseMs);
-  return { channel, bandDb, pitchHz, envelope: level };
+  return {
+    channel,
+    bandDb,
+    pitchHz,
+    envelope: level,
+    centroidHz,
+    centroidNorm: normalizeCentroid(centroidHz),
+    onset: level > previous + 0.12 && peak > 0.18,
+  };
+}
+
+/**
+ * XR16/Ui12처럼 USB가 메인 2채널만 줄 때,
+ * 메인 소리와 콘솔 미터를 합쳐 채널별 분석처럼 만듭니다.
+ */
+export function combineStereoWithMeters(
+  stereo: Float32Array[],
+  meters: Record<string, number>,
+  sampleRate: number,
+  envelopes: Map<number, EnvelopeState>,
+): ChannelAnalysis[] {
+  const left = stereo[0] ?? new Float32Array(0);
+  const right = stereo[1] ?? left;
+  const mix = new Float32Array(left.length);
+  for (let i = 0; i < mix.length; i += 1) {
+    mix[i] = ((left[i] ?? 0) + (right[i] ?? 0)) * 0.5;
+  }
+  const mixEnv = envelopes.get(0) ?? { value: 0 };
+  envelopes.set(0, mixEnv);
+  const mixAnalysis = analyzeChannel(0, mix, sampleRate, { lowHz: 60, highHz: 90 }, mixEnv, 20, 80);
+  const channels: ChannelAnalysis[] = [];
+  for (const [channelId, meterDb] of Object.entries(meters)) {
+    const channel = channelNumberFromId(channelId);
+    if (channel <= 0) continue;
+    const envelope = envelopes.get(channel) ?? { value: 0 };
+    envelopes.set(channel, envelope);
+    const previous = envelope.value;
+    const target = clampUnit((meterDb + 60) / 60);
+    const dtMs = (mix.length / sampleRate) * 1000;
+    const level = followEnvelope(envelope, target, dtMs, 20, 80);
+    channels.push({
+      channel,
+      bandDb: mixAnalysis.bandDb,
+      pitchHz: channel === 4 ? mixAnalysis.pitchHz : 0,
+      envelope: level,
+      centroidHz: mixAnalysis.centroidHz,
+      centroidNorm: mixAnalysis.centroidNorm,
+      onset: mixAnalysis.onset || level > previous + 0.12,
+    });
+  }
+  if (channels.length === 0) {
+    channels.push({ ...mixAnalysis, channel: 1 });
+  }
+  return channels;
 }
 
 /**
@@ -377,24 +479,22 @@ function matchOne(
 
 function messageFor(rule: AudioLightRule, channel: ChannelAnalysis): LightMessage {
   if (rule.output === 'LIGHT_COLOR_SHIFT') {
-    const span = 400;
     return {
       type: 'LIGHT_COLOR_SHIFT',
-      ruleId: rule.id,
-      pitchHz: channel.pitchHz,
-      normalizedValue: clampUnit((channel.pitchHz - 200) / span),
+      source: 'KEYS_CENTROID',
+      normalizedValue: channel.centroidNorm,
     };
   }
   if (rule.output === 'LIGHT_PRESET_TRIGGER') {
     return {
       type: 'LIGHT_PRESET_TRIGGER',
-      presetName: rule.presetName ?? 'default',
+      mood: rule.mood ?? 'CHORUS_BRIGHT',
       fadeMs: rule.fadeMs ?? 300,
     };
   }
   return {
     type: 'LIGHT_PULSE',
-    ruleId: rule.id,
+    targetGroup: 'LOW_HIT',
     intensity: clampUnit(channel.envelope),
     durationMs: rule.durationMs ?? 120,
   };

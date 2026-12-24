@@ -2,36 +2,71 @@
  * Copyright (c) 2026 anyplan. All Rights Reserved.
  * Proprietary and confidential.
  *
- * 스마트 라이트와 주고받을 JSON 규격입니다.
- * 이번 단계에서는 신호 모양만 정하고, 실제 조명 프로그램으로는 보내지 않습니다.
+ * 음향 엔진과 스마트 라이트가 주고받는 JSON 규격입니다.
+ * DMX 조명 기기를 직접 다루지 않고, 소리 분석 결과와 음악 상황만 보냅니다.
  */
 
-/** 특정 주파수나 타격에 반응하는 밝기·강도 */
+/** 킥처럼 낮은 타격, 스네어처럼 높은 타격 */
+export type LightHitGroup = 'LOW_HIT' | 'HIGH_HIT';
+
+/** 건반·기타의 스펙트럼 무게중심, 또는 베이스 음높낮이 */
+export type LightColorSource = 'KEYS_CENTROID' | 'BASS_PITCH';
+
+/** 조명 프리셋 분위기 */
+export type LightMood = 'CHORUS_BRIGHT' | 'VERSE_CALM' | 'CLIMAX';
+
+/** 지금 음악이 연주 중인지, 멘트인지, 꺼졌는지 */
+export type MusicPlayState = 'PLAYING' | 'TALK_CALM' | 'OFF';
+
+/** 타격에 맞춰 밝기를 올림 */
 export interface LightPulseMessage {
   type: 'LIGHT_PULSE';
-  ruleId: string;
+  targetGroup: LightHitGroup;
   /** 0.0 ~ 1.0 */
   intensity: number;
   durationMs: number;
 }
 
-/** 음높낮이에 비례해 색을 옮김 */
+/** 스펙트럼이나 음높낮이에 맞춰 색을 옮김 */
 export interface LightColorShiftMessage {
   type: 'LIGHT_COLOR_SHIFT';
-  ruleId: string;
-  pitchHz: number;
+  source: LightColorSource;
   /** 0.0 ~ 1.0 */
   normalizedValue: number;
 }
 
-/** 여러 조건이 맞으면 프리셋을 바꿈 */
+/** 박자에 맞춰 조명이 따라가게 함 */
+export interface LightBpmSyncMessage {
+  type: 'LIGHT_BPM_SYNC';
+  bpm: number;
+  /** 한 박 안에서 지금 위치. 0.0 ~ 1.0 */
+  beatPhase: number;
+  isDownbeat: boolean;
+}
+
+/** 분위기에 맞는 프리셋을 바꿈 */
 export interface LightPresetTriggerMessage {
   type: 'LIGHT_PRESET_TRIGGER';
-  presetName: string;
+  mood: LightMood;
   fadeMs: number;
 }
 
-/** 오디오-조명 연동이 켜져 있는지, 어떤 규칙이 도는지 */
+/** 연주·멘트·꺼짐 상태를 알림 */
+export interface MusicStateMessage {
+  type: 'MUSIC_STATE';
+  state: MusicPlayState;
+  reason: string;
+}
+
+/** 스마트 라이트가 수동 조작 중이면 해당 구역 자동 신호를 잠시 멈춤 */
+export interface ManualOverrideMessage {
+  type: 'MANUAL_OVERRIDE';
+  active: boolean;
+  targetZones: string[];
+  durationSec: number;
+}
+
+/** 예전 화면이 쓰던 연동 켜짐 표시. 새 규격의 중심은 MUSIC_STATE입니다 */
 export interface LightSyncStateMessage {
   type: 'LIGHT_SYNC_STATE';
   enabled: boolean;
@@ -41,8 +76,12 @@ export interface LightSyncStateMessage {
 export type LightMessage =
   | LightPulseMessage
   | LightColorShiftMessage
+  | LightBpmSyncMessage
   | LightPresetTriggerMessage
+  | MusicStateMessage
   | LightSyncStateMessage;
+
+export type LightInboundMessage = ManualOverrideMessage;
 
 /** 특정 채널의 특정 주파수 대역 에너지 */
 export interface FreqBandCondition {
@@ -81,7 +120,7 @@ export interface AudioLightRule {
   cooldownMs: number;
   /** 조건이 맞을 때 만들 신호 종류 */
   output: 'LIGHT_PULSE' | 'LIGHT_COLOR_SHIFT' | 'LIGHT_PRESET_TRIGGER';
-  presetName?: string;
+  mood?: LightMood;
   fadeMs?: number;
   durationMs?: number;
 }

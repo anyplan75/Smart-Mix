@@ -50,11 +50,19 @@ export type {
 export { DEFAULT_ROLE_LABELS, LIVE_STYLE_CARDS, LIVE_ROLE_OPTIONS } from './types/style-model.js';
 
 export type {
+  LightHitGroup,
+  LightColorSource,
+  LightMood,
+  MusicPlayState,
   LightPulseMessage,
   LightColorShiftMessage,
+  LightBpmSyncMessage,
   LightPresetTriggerMessage,
+  MusicStateMessage,
+  ManualOverrideMessage,
   LightSyncStateMessage,
   LightMessage,
+  LightInboundMessage,
   FreqBandCondition,
   PitchCondition,
   CompositeCondition,

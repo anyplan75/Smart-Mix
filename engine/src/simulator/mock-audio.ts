@@ -4,7 +4,7 @@
  *
  * 실제 콘솔 USB 없이 다중 트랙 소리를 만듭니다.
  * 1번 채널은 70Hz 킥, 2번은 인도자 목소리, 3번은 드럼 전체 에너지,
- * 5번은 건반 음계가 130Hz 근처에서 1046Hz 근처까지 올라갔다 내려갑니다.
+ * 4번은 베이스 단선율, 5번은 건반 음계가 130Hz 근처에서 1046Hz 근처까지 올라갔다 내려갑니다.
  */
 
 export const MOCK_AUDIO_SAMPLE_RATE = 48000;
@@ -30,11 +30,37 @@ const KICK_LENGTH_SEC = 0.12;
 const NOTE_LENGTH_SEC = 0.12;
 const LEADER_HZ = 220;
 const DRUM_HZ = 90;
+const BASS_HZ = 82.41;
+
+/** 지금 열려 있는 가상 장치. 시험과 멘트 구간 전환에 씁니다 */
+let liveMock: MockAudioDevice | null = null;
+
+export function getLiveMockAudio(): MockAudioDevice | null {
+  return liveMock;
+}
+
+/** 가상 소리를 연주 장면 또는 멘트 장면으로 바꿉니다 */
+export function setMockTalkMode(on: boolean): void {
+  liveMock?.setTalkMode(on);
+}
 
 export class MockAudioDevice {
   readonly sampleRate = MOCK_AUDIO_SAMPLE_RATE;
   readonly channelCount = MOCK_AUDIO_CHANNELS;
   private cursor = 0;
+  private talkMode = false;
+
+  constructor() {
+    liveMock = this;
+  }
+
+  setTalkMode(on: boolean): void {
+    this.talkMode = on;
+  }
+
+  isTalkMode(): boolean {
+    return this.talkMode;
+  }
 
   /** 지금까지 만든 샘플 위치 */
   get position(): number {
@@ -46,10 +72,12 @@ export class MockAudioDevice {
     const channels = Array.from({ length: this.channelCount }, () => new Float32Array(frameCount));
     for (let i = 0; i < frameCount; i += 1) {
       const time = (this.cursor + i) / this.sampleRate;
-      channels[0]![i] = kickSample(time);
+      // 멘트 장면에서는 악기와 드럼을 끄고, 인도자 목소리만 남깁니다
+      channels[0]![i] = this.talkMode ? 0 : kickSample(time);
       channels[1]![i] = leaderSample(time);
-      channels[2]![i] = drumSample(time);
-      channels[4]![i] = keyboardSample(time);
+      channels[2]![i] = this.talkMode ? 0 : drumSample(time);
+      channels[3]![i] = this.talkMode ? 0 : bassSample(time);
+      channels[4]![i] = this.talkMode ? 0 : keyboardSample(time);
     }
     this.cursor += frameCount;
     return channels;
@@ -57,6 +85,8 @@ export class MockAudioDevice {
 
   reset(): void {
     this.cursor = 0;
+    this.talkMode = false;
+    if (liveMock === this) liveMock = null;
   }
 }
 
@@ -77,6 +107,11 @@ function leaderSample(time: number): number {
 function drumSample(time: number): number {
   const pulse = 0.55 + 0.25 * Math.sin(2 * Math.PI * 2 * time);
   return Math.sin(2 * Math.PI * DRUM_HZ * time) * pulse;
+}
+
+/** 베이스처럼 한 음만 이어지는 단선율 */
+function bassSample(time: number): number {
+  return Math.sin(2 * Math.PI * BASS_HZ * time) * 0.4;
 }
 
 function keyboardSample(time: number): number {

@@ -13,6 +13,8 @@ import { LightBridge, LIGHT_WS_PORT } from '../server/light-bridge.js';
 import { detectLanHost } from '../server/lan-host.js';
 import { MOCK_AUDIO_DEVICE_ID } from '../simulator/mock-audio.js';
 import type { AudioLightSyncControl } from '../core/stage1-engine.js';
+import type { LightInputMode } from './multitrack-analyzer.js';
+import type { MusicPlayState } from '@console-ai-hub/shared';
 
 export interface LightDeviceOption {
   id: string;
@@ -28,6 +30,10 @@ export interface LightUiSnapshot {
   lightConnected: boolean;
   lightClientCount: number;
   lightWsUrl: string;
+  bpm: number;
+  musicState: MusicPlayState;
+  musicReason: string;
+  inputMode: LightInputMode;
 }
 
 export interface LightSyncRuntimeOptions {
@@ -35,6 +41,8 @@ export interface LightSyncRuntimeOptions {
   wsPort?: number;
   oscPort?: number;
   readRoles?: () => Promise<LightChannelRole[]> | LightChannelRole[];
+  readConsoleKind?: () => Promise<string> | string;
+  readMeters?: () => Record<string, number>;
 }
 
 /**
@@ -60,6 +68,8 @@ export class LightSyncRuntime {
       rules: this.rules,
       bridge: this.bridge,
       ...(options.readRoles ? { readRoles: options.readRoles } : {}),
+      ...(options.readConsoleKind ? { readConsoleKind: options.readConsoleKind } : {}),
+      ...(options.readMeters ? { readMeters: options.readMeters } : {}),
     });
   }
 
@@ -142,6 +152,10 @@ export class LightSyncRuntime {
       lightConnected: this.bridge.getClientCount() > 0,
       lightClientCount: this.bridge.getClientCount(),
       lightWsUrl: `ws://${lanHost}:${this.bridge.getWsPort()}`,
+      bpm: this.rules.getBpm(),
+      musicState: this.rules.getMusicState(),
+      musicReason: this.rules.getMusicReason(),
+      inputMode: this.loop.getInputMode(),
     };
   }
 
