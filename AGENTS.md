@@ -1,0 +1,32 @@
+# Smart-Mix (console-ai-hub) — 에이전트 안내
+
+음향 콘솔 AI 허브 모노레포입니다. `shared` + `engine` + `ui`.
+작업 폴더: 맥미니 `/Users/anyplan/Dev/Smart-Mix`. GitHub: `anyplan75/Smart-Mix`.
+
+## 먼저 읽을 것
+
+- `전체구조안내서.md` — 폴더·타입·비밀 이름·주의사항의 원본.
+- `.cursor/rules/app-protection.mdc` — 전역 앱 보호·서버 분리 절대 규칙.
+
+## 실행·검사 (Node.js 20+, pnpm)
+
+```bash
+pnpm install
+pnpm build
+pnpm typecheck
+```
+
+macOS와 Windows에서 같은 명령을 씁니다. OS 전용 셸 명령(`rm`, `cp` 등)을 스크립트에 넣지 않습니다.
+
+## 꼭 지킬 것
+
+- 비밀 값은 코드에 넣지 않습니다. 이번 1단계에는 비밀 파일이 없습니다.
+- `engine`이 핵심 제어·분석, `ui`는 화면만. 1단계는 뼈대와 공통 타입만 있습니다.
+- `node_modules/`·`dist/`·`EXE/`는 커밋하지 않습니다.
+- 전역 앱 보호·서버 분리·배포 보안은 `.cursor/rules/app-protection.mdc`(Grok Build Master Rules)를 절대 규칙으로 따른다.
+
+## 작업 방식
+
+- 시작: 이 파일 → `작업인계.md` → `작업일지.md` 맨 위. `전체구조안내서.md`는 필요한 절만.
+- 코딩은 `/Users/anyplan/Dev/Smart-Mix`에서만 합니다. Dev 루트에서 하지 않습니다.
+- 구조가 바뀌면 `전체구조안내서.md`·인계·일지를 같이 고칩니다.

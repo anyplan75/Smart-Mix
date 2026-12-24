@@ -1,0 +1,47 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * shared 패키지의 입구입니다.
+ * engine과 ui는 여기서 타입을 가져갑니다.
+ */
+
+export type {
+  ConsoleKind,
+  ConsoleConnectionState,
+  ConsoleCapabilities,
+  EqBandState,
+  CompressorState,
+  ChannelSendState,
+  ChannelState,
+  MasterOutputState,
+  ConsoleState,
+} from './types/console-model.js';
+
+export type {
+  IntercomSenderRole,
+  IntercomSender,
+  HeartbeatPingMessage,
+  HeartbeatPongMessage,
+  CommandRequestMessage,
+  CommandAckStatus,
+  CommandAckMessage,
+  CommandResultStatus,
+  CommandResultMessage,
+  CommandConfirmMessage,
+  CommandUndoMessage,
+  IntercomMessage,
+} from './types/intercom-proto.js';
+
+export { HEARTBEAT_INTERVAL_MS } from './types/intercom-proto.js';
+
+export type {
+  RoleLabel,
+  EqBandRule,
+  CompressorRule,
+  StyleRule,
+  StyleProfile,
+  StyleApplyPreview,
+} from './types/style-model.js';
+
+export { DEFAULT_ROLE_LABELS } from './types/style-model.js';

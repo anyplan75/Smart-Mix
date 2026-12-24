@@ -1,0 +1,18 @@
+{
+  "name": "console-ai-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "음향 콘솔 AI 허브 — shared / engine / ui 모노레포 1단계 뼈대",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine build && pnpm --filter @console-ai-hub/ui build",
+    "typecheck": "pnpm --filter @console-ai-hub/shared typecheck && pnpm --filter @console-ai-hub/engine typecheck && pnpm --filter @console-ai-hub/ui typecheck"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}

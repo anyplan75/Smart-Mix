@@ -1,0 +1,23 @@
+{
+  "name": "@console-ai-hub/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "기기 독립 콘솔 모델, 인터컴 규격, 스타일 규칙 타입",
+  "license": "UNLICENSED",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}

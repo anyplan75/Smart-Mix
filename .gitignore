@@ -1,0 +1,16 @@
+# 의존성·빌드 산출물 (맥/윈도우 공통)
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 비밀 값 (이번 단계에는 아직 없음)
+.env
+.env.*
+!.env.example
+secrets/
+
+# OS·로그
+.DS_Store
+Thumbs.db
+*.log
+EXE/
