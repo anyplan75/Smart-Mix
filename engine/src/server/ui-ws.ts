@@ -213,7 +213,11 @@ export class UiWsServer {
   }
 
   private enqueueWork(task: () => Promise<void>): Promise<void> {
-    const run = this.workChain.then(task, task);
+    // 화면 상태 읽기가 한 번 실패해도 현장 서버(8080)는 끄지 않습니다.
+    const run = this.workChain.then(task, task).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : '화면 상태를 읽지 못했습니다';
+      console.error(`화면 상태 갱신 실패: ${message}`);
+    });
     this.workChain = run.then(
       () => undefined,
       () => undefined,
