@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@console-ai-hub/shared": "workspace:*",
+    "decibri": "^5.8.0",
     "node-osc": "^11.7.2",
     "ws": "^8.23.4"
   },

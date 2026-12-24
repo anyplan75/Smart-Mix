@@ -1009,6 +1009,11 @@ describe('조명용 오디오 분석', () => {
   it('장치 목록 조회는 예외 없이 끝난다', async () => {
     const devices = await listAudioDevices();
     assert.ok(Array.isArray(devices));
+    for (const device of devices) {
+      assert.ok(device.id);
+      assert.ok(device.name);
+      assert.ok(device.inputChannels > 0);
+    }
   });
 
   it('가상 장치를 열면 채널별 스트림을 받는다', async () => {
@@ -1031,6 +1036,32 @@ describe('조명용 오디오 분석', () => {
     try {
       assert.equal(stream.source, 'unavailable');
       assert.deepEqual(stream.read(ANALYSIS_FRAME_SIZE), []);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('실제 입력 장치를 열면 빈 스트림이 아니라 샘플이 들어온다', async () => {
+    const devices = await listAudioDevices();
+    // 콘솔이 없어도 웹캠·독 입력으로 수신 경로를 확인합니다
+    const preferred =
+      devices.find((item) => /webcam|웹캠|dock|독/i.test(item.name)) ??
+      devices.find((item) => item.inputChannels > 0);
+    if (!preferred) {
+      assert.fail('이 컴퓨터에 입력 장치가 없어 실제 수신을 확인할 수 없습니다');
+    }
+    const stream = await openAudioStream(preferred.id);
+    try {
+      assert.equal(stream.source, 'usb');
+      assert.ok(stream.channelCount >= 1);
+      const ready = await stream.waitForFrames(ANALYSIS_FRAME_SIZE, 2000);
+      assert.equal(ready, true, '실제 장치에서 분석 한 칸만큼의 샘플이 와야 합니다');
+      assert.ok(stream.receivedFrames > 0, `받은 샘플 수 ${stream.receivedFrames}`);
+      const channels = stream.read(ANALYSIS_FRAME_SIZE);
+      assert.equal(channels.length, stream.channelCount);
+      for (const channel of channels) {
+        assert.equal(channel.length, ANALYSIS_FRAME_SIZE);
+      }
     } finally {
       stream.close();
     }

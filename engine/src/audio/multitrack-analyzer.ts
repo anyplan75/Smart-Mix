@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * USB 다중 트랙 소리를 채널별로 분석합니다.
- * 실제 장치 스트림은 아직 열지 않고, 목록 조회와 가상 오디오 분석을 제공합니다.
+ * 실제 입력 장치는 채널별 샘플을 받고, 가상 장치는 mock-audio로 시험합니다.
  * 조명 프로그램으로는 신호를 보내지 않습니다. 규칙이 만들 신호만 계산합니다.
  */
 
@@ -17,6 +17,13 @@ import {
   type LightSyncStateMessage,
 } from '@console-ai-hub/shared';
 import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from '../simulator/mock-audio.js';
+import {
+  USB_CAPTURE_SAMPLE_RATE,
+  UsbCaptureSession,
+  listNativeInputDevices,
+  listWindowsInputDevices,
+  type NativeInputDevice,
+} from './usb-capture.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,8 +57,11 @@ export interface AudioChannelStream {
   deviceId: string;
   channelCount: number;
   sampleRate: number;
-  /** mock이면 가상 소리, unavailable이면 실제 수신이 아직 없음 */
-  source: 'mock' | 'unavailable';
+  /** mock이면 가상 소리, usb이면 실제 입력, unavailable이면 장치를 열지 못함 */
+  source: 'mock' | 'usb' | 'unavailable';
+  /** 실제 장치에서 지금까지 받은 샘플 수. 가상 장치는 읽은 만큼입니다 */
+  receivedFrames: number;
+  waitForFrames(frameCount: number, timeoutMs?: number): Promise<boolean>;
   read(frameCount: number): Float32Array[];
   close(): void;
 }
@@ -61,18 +71,43 @@ export function createAnalysisWorker(): Worker {
   return new Worker(new URL('./analysis-worker.js', import.meta.url));
 }
 
-/** 맥의 소리 장치 목록을 읽습니다. 실패해도 빈 목록을 돌려주고 예외를 밖으로 내지 않습니다 */
+/**
+ * 입력 장치 목록을 읽습니다.
+ * 맥과 윈도우 모두 네이티브 목록을 먼저 보고, 실패하면 운영체제 명령으로 다시 찾습니다.
+ * 실패해도 빈 목록을 돌려주고 예외를 밖으로 내지 않습니다.
+ */
 export async function listAudioDevices(): Promise<AudioDeviceInfo[]> {
-  if (process.platform !== 'darwin') return [];
-  try {
-    const { stdout } = await execFileAsync('system_profiler', ['SPAudioDataType'], {
-      timeout: 8000,
-      maxBuffer: 2_000_000,
-    });
-    return parseMacAudioDevices(stdout);
-  } catch {
-    return [];
+  const native = listNativeInputDevices();
+  if (native && native.length > 0) {
+    const transports = process.platform === 'darwin' ? await readMacTransports() : new Map<string, string>();
+    return native.map((item) => ({
+      id: item.id,
+      name: item.name,
+      inputChannels: item.inputChannels,
+      transport: transports.get(item.name) ?? nativeTransportName(),
+    }));
   }
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('system_profiler', ['SPAudioDataType'], {
+        timeout: 8000,
+        maxBuffer: 2_000_000,
+      });
+      return parseMacAudioDevices(stdout);
+    } catch {
+      return [];
+    }
+  }
+  if (process.platform === 'win32') {
+    const windows = await listWindowsInputDevices();
+    return windows.map((item) => ({
+      id: item.id,
+      name: item.name,
+      inputChannels: item.inputChannels,
+      transport: 'Windows',
+    }));
+  }
+  return [];
 }
 
 export function parseMacAudioDevices(text: string): AudioDeviceInfo[] {
@@ -105,8 +140,9 @@ export function parseMacAudioDevices(text: string): AudioDeviceInfo[] {
 
 /**
  * 고른 장치의 채널 스트림을 엽니다.
- * 가상 장치(mock-audio)는 바로 열고, 실제 USB 장치는 목록만 확인합니다.
- * 네이티브 오디오 수신은 아직 연결하지 않아, 실제 장치를 열면 빈 스트림을 돌려주고 예외는 내지 않습니다.
+ * 가상 장치(mock-audio)는 바로 열고, 실제 입력 장치는 채널별 샘플을 받습니다.
+ * 없는 장치는 예외 없이 unavailable을 돌려줍니다.
+ * 목록에 있는 실제 장치를 열었는데 샘플이 오지 않으면 예외를 냅니다. 빈 스트림으로 성공 처리하지 않습니다.
  */
 export async function openAudioStream(deviceId: string): Promise<AudioChannelStream> {
   if (deviceId === MOCK_AUDIO_DEVICE_ID) {
@@ -116,20 +152,76 @@ export async function openAudioStream(deviceId: string): Promise<AudioChannelStr
       channelCount: device.channelCount,
       sampleRate: device.sampleRate,
       source: 'mock',
+      get receivedFrames() {
+        return device.position;
+      },
+      waitForFrames: async () => true,
       read: (frameCount) => device.read(frameCount),
       close: () => device.reset(),
     };
   }
-  const devices = await listAudioDevices();
-  const found = devices.find((item) => item.id === deviceId);
+  const native = listNativeInputDevices() ?? [];
+  const foundNative = findNativeDevice(native, deviceId);
+  if (!foundNative) {
+    const devices = await listAudioDevices();
+    const found = devices.find((item) => item.id === deviceId || item.name === deviceId);
+    if (!found) return unavailableStream(deviceId, 0);
+    // 목록에는 있으나 네이티브 수신을 열 수 없으면, 빈 스트림으로 성공 처리하지 않습니다
+    throw new Error(`실제 입력 장치 '${found.name}'의 소리 수신을 열 수 없습니다`);
+  }
+  const session = new UsbCaptureSession(foundNative.id, foundNative.inputChannels, USB_CAPTURE_SAMPLE_RATE);
+  await session.start(foundNative);
+  return {
+    deviceId: foundNative.id,
+    channelCount: session.channelCount,
+    sampleRate: session.sampleRate,
+    source: 'usb',
+    get receivedFrames() {
+      return session.receivedFrames;
+    },
+    waitForFrames: (frameCount, timeoutMs) => session.waitForFrames(frameCount, timeoutMs),
+    read: (frameCount) => session.read(frameCount),
+    close: () => session.close(),
+  };
+}
+
+function unavailableStream(deviceId: string, channelCount: number): AudioChannelStream {
   return {
     deviceId,
-    channelCount: found?.inputChannels ?? 0,
+    channelCount,
     sampleRate: ANALYSIS_SAMPLE_RATE,
     source: 'unavailable',
+    receivedFrames: 0,
+    waitForFrames: async () => false,
     read: () => [],
     close: () => undefined,
   };
+}
+
+function findNativeDevice(devices: NativeInputDevice[], deviceId: string): NativeInputDevice | undefined {
+  return devices.find((item) => item.id === deviceId || item.nativeId === deviceId || item.name === deviceId);
+}
+
+function nativeTransportName(): string {
+  if (process.platform === 'darwin') return 'CoreAudio';
+  if (process.platform === 'win32') return 'WASAPI';
+  return 'native';
+}
+
+async function readMacTransports(): Promise<Map<string, string>> {
+  const transports = new Map<string, string>();
+  try {
+    const { stdout } = await execFileAsync('system_profiler', ['SPAudioDataType'], {
+      timeout: 8000,
+      maxBuffer: 2_000_000,
+    });
+    for (const device of parseMacAudioDevices(stdout)) {
+      transports.set(device.name, device.transport);
+    }
+  } catch {
+    // 전송 방식을 못 읽어도 장치 목록은 그대로 씁니다
+  }
+  return transports;
 }
 
 /** 지정 구간 에너지(dB). 창을 씌운 뒤 FFT로 해당 칸만 더합니다 */

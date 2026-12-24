@@ -194,6 +194,9 @@ importers:
       '@console-ai-hub/shared':
         specifier: workspace:*
         version: link:../shared
+      decibri:
+        specifier: ^5.8.0
+        version: 5.8.0
       node-osc:
         specifier: ^11.7.2
         version: 11.7.2
@@ -341,6 +344,31 @@ packages:
   '@babel/types@7.29.20':
     resolution: {integrity: sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==}
     engines: {node: '>=6.9.0'}
+
+  '@decibri/decibri-darwin-arm64@5.8.0':
+    resolution: {integrity: sha512-dv86BvRoP+IlS/ucJ73vGP/mzGgRcLvyoS0MxoCAkSnrlWKFhKzW6fbm7rqberIkODsiJPHjUfXuSIAd06KC+g==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@decibri/decibri-linux-arm64-gnu@5.8.0':
+    resolution: {integrity: sha512-wlzVMVh5aWzVyZgaSNJ0ZfpUfyGsb+plNGdlEcg5bLZ5KFhnT5D/y9YBA+Q+NKLdyzO/mgrsuZpf9VS6ZDJHbw==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@decibri/decibri-linux-x64-gnu@5.8.0':
+    resolution: {integrity: sha512-+43s3AzpktZiDy2ws47v59TzUivhFo8TQYUKU/EcDdRRebYCnlEHGSeoSDkjI30lW4m85nURETfxEWsGbKtcGg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@decibri/decibri-win32-arm64-msvc@5.8.0':
+    resolution: {integrity: sha512-FS1yvuj0UpG9WDTG3JIcDR1UyGDBNKw+Ht7LVhqJDs4uoJmSnrMTTuHzqyY5QuznVE6jyFkTCIl+/XKku48GoA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@decibri/decibri-win32-x64-msvc@5.8.0':
+    resolution: {integrity: sha512-pAmKh6fp3VLaOVD6bChCZFLqThM+pzohb/2BYDN99+3thrb9/cZYgfTocXZ/WjRuHHvR6ErjgQ1wed63unQKYQ==}
+    cpu: [x64]
+    os: [win32]
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -845,6 +873,12 @@ packages:
     resolution: {integrity: sha512-z2S+W9X73hAUUki+N+9Za2lBlun89zigOyGrsax+KUQ6wKW4ZoWpEYBkGhQjwAjjDCkWxhY0VKEhk8wzY7F5cA==}
     engines: {node: '>=0.10.0'}
 
+  decibri@5.8.0:
+    resolution: {integrity: sha512-mAIFQ0jMmGj4UqF56UDHtX53PvUMpEE4odTUfhvR8ejG2VvohiSPc4hSk83IUNRxj1unrEuSeF0G6RPtaegR6Q==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64, arm64]
+    os: [win32, darwin, linux]
+
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
@@ -1316,6 +1350,21 @@ snapshots:
       '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.20
 
+  '@decibri/decibri-darwin-arm64@5.8.0':
+    optional: true
+
+  '@decibri/decibri-linux-arm64-gnu@5.8.0':
+    optional: true
+
+  '@decibri/decibri-linux-x64-gnu@5.8.0':
+    optional: true
+
+  '@decibri/decibri-win32-arm64-msvc@5.8.0':
+    optional: true
+
+  '@decibri/decibri-win32-x64-msvc@5.8.0':
+    optional: true
+
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
 
@@ -1657,6 +1706,14 @@ snapshots:
       ms: 2.1.3
 
   decamelize@1.2.0: {}
+
+  decibri@5.8.0:
+    optionalDependencies:
+      '@decibri/decibri-darwin-arm64': 5.8.0
+      '@decibri/decibri-linux-arm64-gnu': 5.8.0
+      '@decibri/decibri-linux-x64-gnu': 5.8.0
+      '@decibri/decibri-win32-arm64-msvc': 5.8.0
+      '@decibri/decibri-win32-x64-msvc': 5.8.0
 
   detect-libc@2.1.2: {}
 

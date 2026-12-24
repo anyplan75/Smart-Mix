@@ -103,6 +103,10 @@ export {
   ANALYSIS_FRAME_SIZE,
   ANALYSIS_SAMPLE_RATE,
 } from './audio/multitrack-analyzer.js';
+export {
+  USB_CAPTURE_FRAMES_PER_BUFFER,
+  USB_CAPTURE_SAMPLE_RATE,
+} from './audio/usb-capture.js';
 export type { AudioChannelStream, AudioDeviceInfo, ChannelAnalysis } from './audio/multitrack-analyzer.js';
 
 /** 엔진이 들고 있을 최소 상태 */
