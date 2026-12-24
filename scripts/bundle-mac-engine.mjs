@@ -210,10 +210,10 @@ async function main() {
   for (const file of nested) {
     signNested(file, identity, entitlements);
   }
-  // 부모 앱과 같은 서명 이름이어야 샌드박스 상자를 함께 쓸 수 있습니다.
-  const parentId = 'com.anyplan75.smartmix.mac';
-  signNested(helperBin, identity, entitlements, parentId);
-  signNested(helperApp, identity, entitlements, parentId);
+  // TestFlight는 서명 이름과 도우미 앱의 번들 ID가 같아야 받습니다.
+  const helperId = 'com.anyplan75.smartmix.mac.engine';
+  signNested(helperBin, identity, entitlements, helperId);
+  signNested(helperApp, identity, entitlements, helperId);
   console.log(`맥 앱 엔진을 모았습니다: ${out}`);
 }
 
