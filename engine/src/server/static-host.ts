@@ -19,8 +19,10 @@ import { loadSession, saveSession, type RuntimeSession } from './session-store.j
 import { UiRuntime, type UiConsoleTarget } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
 
+import { FIELD_HTTP_PORT } from './lan-host.js';
+
 /** 현장 화면을 보여 주는 HTTP 포트 */
-export const STATIC_HTTP_PORT = 8080;
+export const STATIC_HTTP_PORT = FIELD_HTTP_PORT;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import { LIVE_ROLE_OPTIONS, type ChannelState } from '@console-ai-hub/shared';
 import { connectionLabel } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
@@ -62,6 +63,7 @@ export function SetupView({ view, send }: SetupViewProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      <IpadAccessPanel httpUrl={view.ipadHttpUrl} wsUrl={view.intercomWsUrl} />
       <section className="rounded-xl bg-[#181B22] p-4">
         <h2 className="text-lg font-semibold text-cyan-300">콘솔 연결</h2>
         <p className="mt-2 text-sm text-slate-300">
@@ -212,4 +214,100 @@ export function SetupView({ view, send }: SetupViewProps) {
 function listChannels(channels: Record<string, ChannelState> | undefined): ChannelState[] {
   if (!channels) return [];
   return Object.values(channels).sort((a, b) => a.channelId.localeCompare(b.channelId));
+}
+
+/** 아이패드가 스캔하거나 복사할 현장 주소를 보여 줍니다 */
+function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string }) {
+  const [qr, setQr] = useState('');
+  const [copied, setCopied] = useState('');
+
+  useEffect(() => {
+    if (!httpUrl) {
+      setQr('');
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(httpUrl, {
+      margin: 1,
+      width: 220,
+      color: { dark: '#0F1115', light: '#F8FAFC' },
+    }).then((url) => {
+      if (!cancelled) setQr(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [httpUrl]);
+
+  const copy = async (label: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+    } catch {
+      setCopied('복사하지 못했습니다');
+    }
+  };
+
+  return (
+    <section className="rounded-xl bg-[#181B22] p-4" data-testid="ipad-access">
+      <h2 className="text-lg font-semibold text-cyan-300">아이패드 빠른 접속</h2>
+      <p className="mt-1 text-sm text-slate-400">
+        같은 와이파이에서 아래 주소를 열거나 QR을 찍으세요. 사파리에서 홈 화면에 추가하면 전체 화면으로 쓸 수 있습니다.
+      </p>
+      <div className="mt-3 flex flex-col gap-4 md:flex-row md:items-start">
+        {qr ? (
+          <img src={qr} alt="아이패드 접속 QR" data-testid="ipad-qr" className="h-44 w-44 rounded-md bg-white p-2" />
+        ) : (
+          <p className="text-sm text-slate-400">주소를 아직 받지 못했습니다.</p>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <AddressRow
+            label="화면 주소"
+            value={httpUrl}
+            testId="ipad-http"
+            onCopy={() => void copy('화면 주소', httpUrl)}
+          />
+          <AddressRow
+            label="인터컴 주소"
+            value={wsUrl}
+            testId="ipad-ws"
+            onCopy={() => void copy('인터컴 주소', wsUrl)}
+          />
+          {copied ? <p className="text-sm text-cyan-300">{copied}를 복사했습니다.</p> : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AddressRow({
+  label,
+  value,
+  testId,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  testId: string;
+  onCopy: () => void;
+}) {
+  return (
+    <div>
+      <p className="text-sm text-slate-400">{label}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <code data-testid={testId} className="rounded-md bg-[#0F1115] px-3 py-2 text-sm text-slate-100">
+          {value || '확인 중'}
+        </code>
+        <button
+          type="button"
+          data-testid={`${testId}-copy`}
+          onClick={onCopy}
+          className="rounded-md bg-cyan-400 px-3 py-2 text-sm font-semibold text-black"
+        >
+          복사
+        </button>
+      </div>
+    </div>
+  );
 }

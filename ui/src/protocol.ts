@@ -41,6 +41,9 @@ export interface UiStateMessage {
   permissionMode: PermissionMode;
   connectionTarget: string;
   connectionHost: string;
+  lanHost?: string;
+  ipadHttpUrl?: string;
+  intercomWsUrl?: string;
   styles: UiStyleCard[];
   logs: UiLogEntry[];
   afs2Enabled: boolean;

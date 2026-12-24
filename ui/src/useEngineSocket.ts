@@ -30,6 +30,9 @@ export interface EngineViewState {
   permissionMode: PermissionMode;
   connectionTarget: string;
   connectionHost: string;
+  lanHost: string;
+  ipadHttpUrl: string;
+  intercomWsUrl: string;
   styles: UiStyleCard[];
   logs: UiLogEntry[];
   meters: Record<string, number>;
@@ -52,6 +55,9 @@ const emptyState: EngineViewState = {
   permissionMode: 'director',
   connectionTarget: 'MOCK_XR16',
   connectionHost: '127.0.0.1',
+  lanHost: '',
+  ipadHttpUrl: '',
+  intercomWsUrl: '',
   styles: [],
   logs: [],
   meters: {},
@@ -116,6 +122,9 @@ export function useEngineSocket(): {
             permissionMode: stateMsg.permissionMode ?? prev.permissionMode,
             connectionTarget: stateMsg.connectionTarget ?? prev.connectionTarget,
             connectionHost: stateMsg.connectionHost ?? prev.connectionHost,
+            lanHost: stateMsg.lanHost ?? prev.lanHost,
+            ipadHttpUrl: stateMsg.ipadHttpUrl ?? prev.ipadHttpUrl,
+            intercomWsUrl: stateMsg.intercomWsUrl ?? prev.intercomWsUrl,
             styles: stateMsg.styles ?? prev.styles,
             logs: stateMsg.logs ?? prev.logs,
             afs2Enabled: Boolean(stateMsg.afs2Enabled),

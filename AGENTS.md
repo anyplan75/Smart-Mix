@@ -24,7 +24,7 @@ pnpm run dev:ui
 ```
 
 화면을 보려면 `pnpm run dev` 한 번이면 됩니다. 엔진 화면 서버는 9101, 화면 개발 서버는 5173입니다.
-현장에서는 `Start-ConsoleHub.command`(맥) 또는 `Start-ConsoleHub.bat`(윈도우)를 더블클릭합니다. 빌드된 화면은 `http://127.0.0.1:8080`입니다.
+현장에서는 `Start-ConsoleHub.command`(맥) 또는 `Start-ConsoleHub.bat`(윈도우)를 더블클릭합니다. 빌드된 화면은 `http://127.0.0.1:8080`입니다. 아이패드는 설정 화면에 나온 내부망 주소로 열고, 사파리에서 홈 화면에 추가합니다.
 
 macOS와 Windows에서 같은 명령을 씁니다. OS 전용 셸 명령(`rm`, `cp` 등)을 스크립트에 넣지 않습니다.
 

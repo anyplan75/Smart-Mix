@@ -14,6 +14,8 @@ import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-en
 import type { StyleDocument } from '../style/style-engine.js';
 import type { AppliedFilter, FeedbackMode } from '../style/feedback.js';
 import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
+import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
+import { INTERCOM_WS_PORT } from './intercom-ws.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
@@ -65,6 +67,10 @@ export interface UiStateMessage {
   permissionMode: PermissionMode;
   connectionTarget: string;
   connectionHost: string;
+  /** 아이패드가 같은 와이파이로 들어올 내부망 주소 */
+  lanHost: string;
+  ipadHttpUrl: string;
+  intercomWsUrl: string;
   styles: Array<{ id: string; name: string; hint: string }>;
   logs: UiLogEntry[];
   /** 가상·실제 Ui 시리즈에서 읽은 AFS2 켜짐 여부 */
@@ -425,10 +431,21 @@ export class UiWsServer {
       permissionMode: this.engine.getPermissionMode(),
       connectionTarget: this.engine.getConnectionTarget(),
       connectionHost: this.engine.getConnectionHost(),
+      ...this.accessFields(),
       styles: await this.engine.listStyleCards(),
       logs: this.engine.getLogs(),
       afs2Enabled,
       ...this.feedbackFields(),
+    };
+  }
+
+  /** 설정 화면에 보여 줄 아이패드 접속 주소 */
+  private accessFields(): { lanHost: string; ipadHttpUrl: string; intercomWsUrl: string } {
+    const lanHost = detectLanHost();
+    return {
+      lanHost,
+      ipadHttpUrl: `http://${lanHost}:${FIELD_HTTP_PORT}`,
+      intercomWsUrl: `ws://${lanHost}:${INTERCOM_WS_PORT}`,
     };
   }
 
