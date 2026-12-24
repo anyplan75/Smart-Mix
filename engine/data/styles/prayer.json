@@ -1,0 +1,28 @@
+{
+  "id": "prayer",
+  "name": "기도회",
+  "hint": "인도와 건반을 중심으로 부드럽게 맞추고, 잔향을 조금 더합니다",
+  "rules": [
+    {
+      "roles": ["worship_leader", "인도자", "인도", "host"],
+      "fader": {
+        "mode": "relative",
+        "relativeToRoles": ["keys", "건반"],
+        "offsetDb": 1
+      },
+      "mute": false,
+      "sends": [{ "busIndex": 0, "deltaDb": 3 }]
+    },
+    {
+      "roles": ["keys", "건반"],
+      "fader": { "mode": "keep" },
+      "mute": false,
+      "sends": [{ "busIndex": 0, "deltaDb": 3 }]
+    },
+    {
+      "roles": ["vocal", "chorus", "보컬", "성가대"],
+      "fader": { "mode": "delta", "deltaDb": -2 },
+      "sends": [{ "busIndex": 0, "deltaDb": 3 }]
+    }
+  ]
+}

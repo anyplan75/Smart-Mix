@@ -8,6 +8,7 @@
 
 import type { ConsoleState } from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter } from '../adapters/base-adapter.js';
+import type { ChannelDetail, DetailValue } from './channel-detail.js';
 import { cloneConsoleState } from './default-state.js';
 
 export const UNDO_DEADLINE_MS = 1000;
@@ -47,7 +48,7 @@ export class SnapshotStore {
   }
 
   /**
-   * 저장해 둔 페이더·뮤트·게인·HPF·이름을 콘솔에 다시 씁니다.
+   * 저장해 둔 페이더·뮤트·게인·HPF·이름과, 가능하면 EQ·센드를 다시 씁니다.
    * 1초 안에 끝나야 합니다.
    */
   async undo(id: string, adapter: BaseConsoleAdapter): Promise<ConsoleState> {
@@ -57,12 +58,27 @@ export class SnapshotStore {
     }
     const started = Date.now();
     const state = stored.state;
+    const detail = asDetailAdapter(adapter);
     for (const channel of Object.values(state.channels)) {
       await adapter.setChannelParam(channel.channelId, 'faderDb', channel.faderDb);
       await adapter.setChannelParam(channel.channelId, 'mute', channel.mute);
       await adapter.setChannelParam(channel.channelId, 'gainDb', channel.gainDb);
       await adapter.setChannelParam(channel.channelId, 'hpfHz', channel.hpfHz);
       await adapter.setChannelParam(channel.channelId, 'name', channel.name);
+      if (detail) {
+        for (let band = 0; band < channel.eq.length; band += 1) {
+          const eq = channel.eq[band];
+          if (!eq) continue;
+          await detail.setChannelDetail(channel.channelId, { kind: 'eq', band, field: 'gainDb' }, eq.gainDb);
+        }
+        for (const send of channel.sends) {
+          await detail.setChannelDetail(
+            channel.channelId,
+            { kind: 'send', busIndex: send.busIndex, field: 'levelDb' },
+            send.levelDb,
+          );
+        }
+      }
     }
     const elapsed = Date.now() - started;
     if (elapsed > UNDO_DEADLINE_MS) {
@@ -70,4 +86,14 @@ export class SnapshotStore {
     }
     return cloneConsoleState(state);
   }
+}
+
+interface DetailAdapter extends BaseConsoleAdapter {
+  setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void>;
+}
+
+function asDetailAdapter(adapter: BaseConsoleAdapter): DetailAdapter | null {
+  const maybe = adapter as DetailAdapter;
+  if (typeof maybe.setChannelDetail === 'function') return maybe;
+  return null;
 }

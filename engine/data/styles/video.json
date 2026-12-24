@@ -1,0 +1,29 @@
+{
+  "id": "video",
+  "name": "영상 상영",
+  "hint": "영상·배경음은 살리고, 무대 마이크는 끕니다",
+  "rules": [
+    {
+      "roles": ["playback", "video", "bgm", "재생", "영상"],
+      "fader": { "mode": "unmute" },
+      "mute": false
+    },
+    {
+      "roles": [
+        "worship_leader",
+        "인도자",
+        "vocal",
+        "chorus",
+        "보컬",
+        "성가대",
+        "preacher",
+        "설교자",
+        "keys",
+        "건반",
+        "guitar",
+        "기타"
+      ],
+      "mute": true
+    }
+  ]
+}

@@ -11,6 +11,15 @@ import { X32M32Adapter, X32_OSC_PORT } from './adapters/x32-m32.js';
 import { Xr16Adapter, XR16_OSC_PORT } from './adapters/xr16.js';
 import { UiSeriesAdapter } from './adapters/ui-series.js';
 import { createDefaultConsoleState } from './core/default-state.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Stage1Engine } from './core/stage1-engine.js';
+import {
+  StyleEngine,
+  approximateEqRules,
+  defaultStyleDocuments,
+} from './style/style-engine.js';
 import { DEFAULT_RAMP_MS, rampChannelFader } from './core/ramper.js';
 import {
   DANGEROUS_BOOST_DB,
@@ -227,6 +236,146 @@ describe('스냅샷과 램퍼', () => {
       await adapter.disconnect();
       await mock.stop();
     }
+  });
+});
+
+describe('스타일 엔진', () => {
+  it('JSON을 저장·불러오고 복제·삭제한다', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-styles-'));
+    const engine = new StyleEngine(dir);
+    try {
+      await engine.ensureReady();
+      const cards = await engine.list();
+      assert.deepEqual(
+        cards.map((item) => item.name),
+        ['찬양팀', '설교', '기도회', '영상 상영'],
+      );
+      const worship = await engine.load('worship');
+      assert.equal(worship.rules[0]?.fader?.offsetDb, 2.5);
+      await engine.save({ ...worship, hint: '시험용 힌트' });
+      const saved = JSON.parse(await readFile(path.join(dir, 'worship.json'), 'utf8')) as { hint: string };
+      assert.equal(saved.hint, '시험용 힌트');
+      const cloned = await engine.clone('sermon', 'sermon-copy');
+      assert.equal(cloned.id, 'sermon-copy');
+      assert.equal((await engine.load('sermon-copy')).name.includes('복사'), true);
+      await engine.delete('sermon-copy');
+      await assert.rejects(() => engine.load('sermon-copy'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('6밴드 규칙을 4밴드 콘솔에 맞출 때 우선순위 높은 4개만 남긴다', () => {
+    const state = createDefaultConsoleState('XR16');
+    const channel = state.channels.ch01;
+    assert.ok(channel);
+    const planned = approximateEqRules(
+      [
+        { frequencyHz: 80, deltaDb: -1, priority: 10 },
+        { frequencyHz: 250, deltaDb: -2, priority: 90 },
+        { frequencyHz: 1000, deltaDb: -0.5, priority: 30 },
+        { frequencyHz: 4000, deltaDb: 1, priority: 20 },
+        { frequencyHz: 8000, deltaDb: 0.5, priority: 80 },
+        { frequencyHz: 12000, deltaDb: 2, priority: 5 },
+      ],
+      state.capabilities,
+      channel.eq,
+    );
+    assert.equal(planned.length, 4);
+    const gains = planned.map((item) => item.gainDb).sort((a, b) => a - b);
+    assert.deepEqual(gains, [-2, -0.5, 0.5, 1]);
+    assert.equal(
+      planned.some((item) => Math.abs(item.gainDb - 2) < 0.01),
+      false,
+    );
+  });
+
+  it('역할 표찰이 같으면 채널 번호가 바뀌어도 같은 규칙을 적용한다', async () => {
+    const mock = new MockXr16({ port: 11026 });
+    const adapter = new Xr16Adapter({ port: 11026, timeoutMs: 2000 });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-style-role-'));
+    const engine = new Stage1Engine({ adapter, styleRampMs: 40, stylesDir: dir });
+    await mock.start();
+    try {
+      await engine.start();
+      engine.assignRole('ch01', '');
+      engine.assignRole('ch02', '');
+      engine.assignRole('ch05', '인도자');
+      engine.assignRole('ch06', '보컬');
+      await adapter.setChannelParam('ch06', 'faderDb', 0);
+      await adapter.setChannelParam('ch05', 'faderDb', 0);
+      await adapter.setChannelParam('ch01', 'faderDb', -1);
+      const result = await engine.applyStyle('worship');
+      assert.equal(result.status, 'APPLIED');
+      const leader = Number(await adapter.readBackParam('ch05', 'faderDb'));
+      assert.ok(Math.abs(leader - 2.5) < 0.4);
+      const untouched = Number(await adapter.readBackParam('ch01', 'faderDb'));
+      assert.ok(Math.abs(untouched - -1) < 0.4);
+      const hpf = Number(await adapter.readBackParam('ch06', 'hpfHz'));
+      assert.ok(Math.abs(hpf - 120) < 2);
+    } finally {
+      await engine.stop();
+      await mock.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('잠긴 채널과 방금 만진 채널은 스타일에서 빠지고, 1초 안에 되돌린다', async () => {
+    const mock = new MockXr16({ port: 11027 });
+    const adapter = new Xr16Adapter({ port: 11027, timeoutMs: 2000 });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-style-safe-'));
+    const engine = new Stage1Engine({ adapter, styleRampMs: 40, stylesDir: dir });
+    await mock.start();
+    try {
+      await engine.start();
+      engine.assignRole('ch01', '인도자');
+      engine.assignRole('ch02', '보컬');
+      engine.assignRole('ch05', '설교자');
+      await adapter.setChannelParam('ch01', 'faderDb', 0);
+      await adapter.setChannelParam('ch02', 'faderDb', 0);
+      await adapter.setChannelParam('ch05', 'faderDb', -3);
+      engine.setRecallSafe('ch01', true);
+      const locked = await engine.applyStyle('worship');
+      assert.equal(locked.status, 'APPLIED');
+      const lockedFader = Number(await adapter.readBackParam('ch01', 'faderDb'));
+      assert.ok(Math.abs(lockedFader - 0) < 0.4);
+
+      engine.setRecallSafe('ch01', false);
+      await adapter.setChannelParam('ch01', 'faderDb', 0);
+      const state = await engine.getUiState();
+      const ch01 = state.channels.ch01;
+      assert.ok(ch01);
+      markManualOverride(ch01);
+      const skipped = await engine.applyStyle('worship');
+      assert.equal(skipped.status, 'APPLIED');
+      const held = Number(await adapter.readBackParam('ch01', 'faderDb'));
+      assert.ok(Math.abs(held - 0) < 0.4);
+
+      ch01.manualOverrideUntil = null;
+      await adapter.setChannelParam('ch01', 'faderDb', -2);
+      await adapter.setChannelParam('ch05', 'faderDb', -3);
+      const before = Number(await adapter.readBackParam('ch05', 'faderDb'));
+      const applied = await engine.applyStyle('sermon');
+      assert.equal(applied.status, 'APPLIED');
+      assert.ok(applied.undoSnapshotId);
+      const after = Number(await adapter.readBackParam('ch05', 'faderDb'));
+      assert.ok(Math.abs(after - (before + 1.5)) < 0.5);
+      const started = Date.now();
+      const undone = await engine.undoByTarget('style-undo', applied.undoSnapshotId);
+      assert.equal(undone.status, 'APPLIED');
+      assert.ok(Date.now() - started <= UNDO_DEADLINE_MS);
+      const restored = Number(await adapter.readBackParam('ch05', 'faderDb'));
+      assert.ok(Math.abs(restored - before) < 0.4);
+    } finally {
+      await engine.stop();
+      await mock.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('기본 스타일 문서에 네 가지 이름이 있다', () => {
+    const names = defaultStyleDocuments().map((item) => item.name);
+    assert.deepEqual(names, ['찬양팀', '설교', '기도회', '영상 상영']);
   });
 });
 

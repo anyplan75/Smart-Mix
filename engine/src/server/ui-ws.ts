@@ -7,12 +7,7 @@
  */
 
 import { WebSocketServer, type WebSocket } from 'ws';
-import {
-  LIVE_STYLE_CARDS,
-  type CommandAckMessage,
-  type CommandUndoMessage,
-  type ConsoleState,
-} from '@console-ai-hub/shared';
+import type { CommandAckMessage, CommandUndoMessage, ConsoleState } from '@console-ai-hub/shared';
 import type { ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import type { ChannelDetail, DetailValue } from '../core/channel-detail.js';
 import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
@@ -319,7 +314,7 @@ export class UiWsServer {
       permissionMode: this.engine.getPermissionMode(),
       connectionTarget: this.engine.getConnectionTarget(),
       connectionHost: this.engine.getConnectionHost(),
-      styles: LIVE_STYLE_CARDS.map((item) => ({ id: item.id, name: item.name, hint: item.hint })),
+      styles: await this.engine.listStyleCards(),
       logs: this.engine.getLogs(),
       afs2Enabled,
     };

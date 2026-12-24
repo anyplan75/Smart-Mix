@@ -43,6 +43,15 @@ export { MockUi24r, MOCK_UI24R_PORT } from './simulator/mock-ui24r.js';
 export { createDefaultConsoleState } from './core/default-state.js';
 export { parseStage1Command } from './core/command-parser.js';
 export { Stage1Engine } from './core/stage1-engine.js';
+export {
+  StyleEngine,
+  defaultStylesDir,
+  defaultStyleDocuments,
+  approximateEqRules,
+  roleMatchesAny,
+  DEFAULT_STYLE_IDS,
+} from './style/style-engine.js';
+export type { StyleDocument, StyleCard, StylePlan } from './style/style-engine.js';
 export { IntercomWsServer, INTERCOM_WS_PORT } from './server/intercom-ws.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
 export { UiRuntime } from './server/ui-runtime.js';

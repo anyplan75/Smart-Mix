@@ -7,16 +7,11 @@
  * 가상 콘솔에 적용하고 다시 읽어 확인합니다.
  */
 
-import {
-  LIVE_STYLE_CARDS,
-  type CommandResultMessage,
-  type ConsoleState,
-} from '@console-ai-hub/shared';
+import type { CommandResultMessage, ConsoleState } from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter, ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import { OscConsoleAdapter } from '../adapters/osc-console-adapter.js';
 import { parseStage1Command, roleMatches } from './command-parser.js';
 import { nearlyEqual } from './units.js';
-import { rampChannelFader } from './ramper.js';
 import {
   evaluateChannelCommand,
   evaluateMuteAll,
@@ -28,6 +23,7 @@ import {
   type ChannelDetail,
   type DetailValue,
 } from './channel-detail.js';
+import { StyleEngine, type StyleCard } from '../style/style-engine.js';
 
 interface DetailAdapter extends BaseConsoleAdapter {
   setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void>;
@@ -52,6 +48,9 @@ export interface UiLogEntry {
 
 export interface Stage1EngineOptions {
   adapter: BaseConsoleAdapter;
+  /** 시험처럼 짧게 움직일 때만 넣습니다. 없으면 1500ms입니다 */
+  styleRampMs?: number;
+  stylesDir?: string;
 }
 
 interface PendingAction {
@@ -69,6 +68,8 @@ interface PendingAction {
 export class Stage1Engine {
   private adapter: BaseConsoleAdapter;
   private readonly snapshots = new SnapshotStore();
+  private readonly styles: StyleEngine;
+  private readonly styleRampMs: number | undefined;
   private lastAppliedCmdId: string | null = null;
   private lastSnapshotId: string | null = null;
   private lastSnapshotAt: number | null = null;
@@ -85,6 +86,13 @@ export class Stage1Engine {
 
   constructor(options: Stage1EngineOptions) {
     this.adapter = options.adapter;
+    this.styles = new StyleEngine(options.stylesDir);
+    this.styleRampMs = options.styleRampMs;
+  }
+
+  /** 현장 카드에 보여 줄 스타일 목록. JSON 파일에서 읽습니다 */
+  async listStyleCards(): Promise<StyleCard[]> {
+    return this.styles.list();
   }
 
   getAdapter(): BaseConsoleAdapter {
@@ -104,6 +112,7 @@ export class Stage1Engine {
   }
 
   async start(): Promise<void> {
+    await this.styles.ensureReady();
     await this.adapter.connect();
     this.adapter.onPhysicalChange((event) => {
       if (event.param !== 'faderDb') return;
@@ -397,11 +406,13 @@ export class Stage1Engine {
     return this.result(`ui-style-${Date.now()}`, 'APPLIED', `스타일을 ${styleId}(으)로 바꿨습니다`, true);
   }
 
-  /** 스타일 카드: 잠금이면 확인을 받고, 아니면 페이더를 천천히 옮깁니다 */
+  /** 스타일 카드: 잠금이면 확인을 받고, 아니면 역할 규칙으로 천천히 적용합니다 */
   async applyStyle(styleId: string, confirmed = false): Promise<CommandResultMessage> {
     const cmdId = `ui-style-${Date.now()}`;
-    const card = LIVE_STYLE_CARDS.find((item) => item.id === styleId);
-    if (!card) {
+    let card;
+    try {
+      card = await this.styles.load(styleId);
+    } catch {
       return this.result(cmdId, 'FAILED', `없는 스타일입니다: ${styleId}`, false);
     }
     if (this.permissionMode === 'performer') {
@@ -413,36 +424,30 @@ export class Stage1Engine {
     }
     const state = await this.getUiState();
     const snapshotId = this.snapshots.capture(state);
-    let changed = 0;
-    for (const channel of Object.values(state.channels)) {
-      const rule = card.rules.find((item) => roleMatches(item.roleId, channel.role, channel.name));
-      if (!rule || rule.deltaDb === 0) continue;
-      const decision = evaluateChannelCommand(state, {
-        source: 'style',
-        channelId: channel.channelId,
-        param: 'faderDb',
-        value: channel.faderDb + rule.deltaDb,
+    try {
+      const applied = await this.styles.apply(this.adapter, state, card, {
+        ...(this.styleRampMs !== undefined ? { durationMs: this.styleRampMs } : {}),
       });
-      if (decision.action !== 'ALLOW') continue;
-      const target = channel.faderDb + rule.deltaDb;
-      await rampChannelFader(this.adapter, channel.channelId, channel.faderDb, target);
-      const verifiedValue = Number(await this.adapter.readBackParam(channel.channelId, 'faderDb'));
-      if (!nearlyEqual(verifiedValue, target, 0.4)) {
-        return this.result(cmdId, 'FAILED', `${channel.channelId} 스타일 값을 콘솔에서 확인하지 못했습니다`, false);
-      }
-      changed += 1;
+      this.currentStyleId = styleId;
+      this.rememberSnapshot(cmdId, snapshotId);
+      this.pushLog(`${card.name} 스타일로 바꿨습니다. 움직인 채널 ${applied.changed}개`, 'APPLIED', cmdId);
+      await this.getUiState();
+      return {
+        type: 'COMMAND_RESULT',
+        cmdId,
+        status: 'APPLIED',
+        undoSnapshotId: snapshotId,
+        summary: `${card.name} 스타일로 바꿨습니다`,
+        verifiedByConsole: true,
+      };
+    } catch (error) {
+      return this.result(
+        cmdId,
+        'FAILED',
+        error instanceof Error ? error.message : '스타일을 적용하지 못했습니다',
+        false,
+      );
     }
-    this.currentStyleId = styleId;
-    this.rememberSnapshot(cmdId, snapshotId);
-    this.pushLog(`${card.name} 스타일로 바꿨습니다. 움직인 채널 ${changed}개`, 'APPLIED', cmdId);
-    return {
-      type: 'COMMAND_RESULT',
-      cmdId,
-      status: 'APPLIED',
-      undoSnapshotId: snapshotId,
-      summary: `${card.name} 스타일로 바꿨습니다`,
-      verifiedByConsole: true,
-    };
   }
 
   async saveChannelSetup(

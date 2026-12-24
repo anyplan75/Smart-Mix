@@ -1,0 +1,31 @@
+{
+  "id": "worship",
+  "name": "찬양팀",
+  "hint": "인도 목소리를 성가대보다 조금 앞에 두고, 노래와 악기를 정리합니다",
+  "rules": [
+    {
+      "roles": ["worship_leader", "인도자", "인도", "host"],
+      "fader": {
+        "mode": "relative",
+        "relativeToRoles": ["vocal", "chorus", "보컬", "성가대", "choir"],
+        "offsetDb": 2.5
+      }
+    },
+    {
+      "roles": ["vocal", "chorus", "보컬", "성가대", "choir"],
+      "hpfHz": 120,
+      "eq": [
+        { "frequencyHz": 250, "deltaDb": -2, "q": 1.2, "priority": 90 },
+        { "frequencyHz": 80, "deltaDb": -1, "q": 0.8, "priority": 40 },
+        { "frequencyHz": 1000, "deltaDb": -0.5, "q": 1, "priority": 30 },
+        { "frequencyHz": 4000, "deltaDb": 0, "q": 1, "priority": 10 },
+        { "frequencyHz": 8000, "deltaDb": 0.5, "q": 0.8, "priority": 20 },
+        { "frequencyHz": 12000, "deltaDb": 0, "q": 0.7, "priority": 5 }
+      ]
+    },
+    {
+      "roles": ["keys", "건반", "guitar", "기타"],
+      "eq": [{ "frequencyHz": 3000, "deltaDb": -1.5, "q": 1.4, "priority": 95 }]
+    }
+  ]
+}

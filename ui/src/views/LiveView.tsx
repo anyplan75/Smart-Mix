@@ -47,7 +47,7 @@ export function LiveView({ view, send }: LiveViewProps) {
     <div className="live-grid">
       <section className="rounded-xl bg-[#181B22] p-4">
         <h2 className="text-lg font-semibold text-cyan-300">스타일</h2>
-        <p className="mt-1 text-sm text-slate-400">누르면 페이더가 천천히 움직입니다.</p>
+        <p className="mt-1 text-sm text-slate-400">누르면 역할에 맞춰 소리가 천천히 바뀝니다.</p>
         <div className="mt-3 grid gap-3">
           {(view.styles.length > 0 ? view.styles : []).map((style) => (
             <button
