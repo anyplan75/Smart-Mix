@@ -16,6 +16,8 @@ import {
   type UiMeterMessage,
   type UiStateMessage,
   type UiStyleCard,
+  type UiStyleDocument,
+  type UiFeedbackFilter,
 } from './protocol.js';
 
 export interface EngineViewState {
@@ -33,6 +35,10 @@ export interface EngineViewState {
   meters: Record<string, number>;
   lastSummary: string;
   afs2Enabled: boolean;
+  feedbackMode: 0 | 1 | 2;
+  feedbackPath: 'afs2' | 'eq-notch';
+  feedbackFilters: UiFeedbackFilter[];
+  styleDoc: UiStyleDocument | null;
 }
 
 const emptyState: EngineViewState = {
@@ -50,6 +56,10 @@ const emptyState: EngineViewState = {
   meters: {},
   lastSummary: '',
   afs2Enabled: false,
+  feedbackMode: 0,
+  feedbackPath: 'eq-notch',
+  feedbackFilters: [],
+  styleDoc: null,
 };
 
 export function useEngineSocket(): {
@@ -107,12 +117,19 @@ export function useEngineSocket(): {
             styles: stateMsg.styles ?? prev.styles,
             logs: stateMsg.logs ?? prev.logs,
             afs2Enabled: Boolean(stateMsg.afs2Enabled),
+            feedbackMode: stateMsg.feedbackMode ?? prev.feedbackMode,
+            feedbackPath: stateMsg.feedbackPath ?? prev.feedbackPath,
+            feedbackFilters: stateMsg.feedbackFilters ?? prev.feedbackFilters,
           }));
           return;
         }
         if (message.type === 'UI_METERS') {
           const meters = (message as UiMeterMessage).meters;
           setView((prev) => ({ ...prev, meters }));
+          return;
+        }
+        if (message.type === 'UI_STYLE_DOC') {
+          setView((prev) => ({ ...prev, styleDoc: message.style }));
           return;
         }
         if (message.type === 'COMMAND_RESULT') {

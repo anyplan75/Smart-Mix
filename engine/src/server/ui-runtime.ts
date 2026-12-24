@@ -72,6 +72,20 @@ export class UiRuntime {
     this.engine.setOfflinePrep(true);
   }
 
+  /** 가상 XR16 스펙트럼을 평평하게 되돌립니다. 다시 넣을 때 급상승을 만들기 위해 씁니다 */
+  clearMockFeedback(): boolean {
+    if (!this.mockXr16) return false;
+    this.mockXr16.clearFeedback();
+    return true;
+  }
+
+  /** 가상 XR16에 시험용 되울림 봉우리를 넣습니다 */
+  injectMockFeedback(freqHz: number, levelDb: number): boolean {
+    if (!this.mockXr16) return false;
+    this.mockXr16.injectFeedback(freqHz, levelDb);
+    return true;
+  }
+
   private makeAdapter(target: UiConsoleTarget, host: string): BaseConsoleAdapter {
     if (target === 'XR16' || target === 'MOCK_XR16') {
       return new Xr16Adapter({ host, timeoutMs: 2500 });

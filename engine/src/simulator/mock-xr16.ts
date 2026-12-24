@@ -69,6 +69,11 @@ export class MockXr16 {
     this.mixer.injectFeedback(freqHz, levelDb);
   }
 
+  /** 시험용 되울림 봉우리를 지웁니다 */
+  clearFeedback(): void {
+    this.mixer.clearFeedback();
+  }
+
   getMasterNotch(slot: number) {
     return this.mixer.getMasterNotch(slot);
   }

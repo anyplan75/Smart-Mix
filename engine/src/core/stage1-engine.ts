@@ -23,7 +23,14 @@ import {
   type ChannelDetail,
   type DetailValue,
 } from './channel-detail.js';
-import { StyleEngine, type StyleCard } from '../style/style-engine.js';
+import { StyleEngine, type StyleCard, type StyleDocument } from '../style/style-engine.js';
+import {
+  FeedbackEngine,
+  FEEDBACK_MODE_OFF,
+  type AppliedFilter,
+  type FeedbackMode,
+  type RtaFrame,
+} from '../style/feedback.js';
 
 interface DetailAdapter extends BaseConsoleAdapter {
   setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void>;
@@ -70,6 +77,8 @@ export class Stage1Engine {
   private readonly snapshots = new SnapshotStore();
   private readonly styles: StyleEngine;
   private readonly styleRampMs: number | undefined;
+  private feedback: FeedbackEngine | null = null;
+  private feedbackBusy = false;
   private lastAppliedCmdId: string | null = null;
   private lastSnapshotId: string | null = null;
   private lastSnapshotAt: number | null = null;
@@ -93,6 +102,91 @@ export class Stage1Engine {
   /** 현장 카드에 보여 줄 스타일 목록. JSON 파일에서 읽습니다 */
   async listStyleCards(): Promise<StyleCard[]> {
     return this.styles.list();
+  }
+
+  async loadStyleDocument(styleId: string): Promise<StyleDocument> {
+    return this.styles.load(styleId);
+  }
+
+  async saveStyleDocument(style: StyleDocument): Promise<StyleDocument> {
+    return this.styles.save(style);
+  }
+
+  async cloneStyleDocument(styleId: string, newId: string, newName?: string): Promise<StyleDocument> {
+    return this.styles.clone(styleId, newId, newName);
+  }
+
+  setFeedbackMode(mode: FeedbackMode): CommandResultMessage {
+    const engine = this.requireFeedback();
+    engine.setMode(mode);
+    const labels = ['끄기', '사전 점검', '행사 중 보호'];
+    return this.result(`ui-fb-mode-${Date.now()}`, 'APPLIED', `되울림 방지를 ${labels[mode] ?? mode}(으)로 바꿨습니다`, true);
+  }
+
+  async undoLastFeedbackFilter(): Promise<CommandResultMessage> {
+    const undone = await this.requireFeedback().undoLastFilter();
+    if (!undone) {
+      return this.result(`ui-fb-undo-${Date.now()}`, 'FAILED', '취소할 필터가 없습니다', false);
+    }
+    return this.result(
+      `ui-fb-undo-${Date.now()}`,
+      'APPLIED',
+      `방금 잡은 ${Math.round(undone.freqHz)}Hz 필터를 취소했습니다`,
+      true,
+    );
+  }
+
+  async resetLiveFeedbackFilters(): Promise<CommandResultMessage> {
+    await this.requireFeedback().resetLiveFilters();
+    return this.result(`ui-fb-reset-${Date.now()}`, 'APPLIED', '실시간 필터를 모두 초기화했습니다', true);
+  }
+
+  getFeedbackUiState(): {
+    mode: FeedbackMode;
+    path: 'afs2' | 'eq-notch';
+    filters: AppliedFilter[];
+  } {
+    const engine = this.feedback;
+    if (!engine) {
+      return { mode: FEEDBACK_MODE_OFF, path: 'eq-notch', filters: [] };
+    }
+    return {
+      mode: engine.getMode(),
+      path: engine.getApplyPath(),
+      filters: [...engine.getFixedFilters(), ...engine.getLiveFilters()],
+    };
+  }
+
+  /** 시험과 화면 폴링이 RTA 한 장을 넣을 때 씁니다 */
+  async ingestFeedbackFrame(frame: RtaFrame): Promise<AppliedFilter | null> {
+    const engine = this.requireFeedback();
+    if (this.state) engine.rememberState(this.state);
+    return engine.ingest(frame);
+  }
+
+  /** 콘솔 RTA를 읽어 되울림 방지 엔진에 넣습니다 */
+  async pollFeedback(): Promise<boolean> {
+    if (this.feedbackBusy || this.offlinePrep || !this.feedback) return false;
+    if (this.feedback.getMode() === FEEDBACK_MODE_OFF) return false;
+    const reader = this.adapter as { readRtaSpectrum?: () => Promise<Array<{ freqHz: number; levelDb: number }>> };
+    if (typeof reader.readRtaSpectrum !== 'function') return false;
+    this.feedbackBusy = true;
+    try {
+      const bins = await reader.readRtaSpectrum();
+      const applied = await this.ingestFeedbackFrame({ timestamp: Date.now(), bins });
+      return applied !== null;
+    } catch {
+      return false;
+    } finally {
+      this.feedbackBusy = false;
+    }
+  }
+
+  private requireFeedback(): FeedbackEngine {
+    if (!this.feedback) {
+      throw new Error('되울림 방지 엔진이 아직 준비되지 않았습니다');
+    }
+    return this.feedback;
   }
 
   getAdapter(): BaseConsoleAdapter {
@@ -123,6 +217,10 @@ export class Stage1Engine {
       this.handlePhysicalFader(event.channelId);
     });
     this.state = await this.adapter.getFullState();
+    this.feedback = new FeedbackEngine({
+      capabilities: this.state.capabilities,
+      adapter: this.adapter,
+    });
   }
 
   async stop(): Promise<void> {
@@ -429,6 +527,7 @@ export class Stage1Engine {
         ...(this.styleRampMs !== undefined ? { durationMs: this.styleRampMs } : {}),
       });
       this.currentStyleId = styleId;
+      this.snapshots.markReady(snapshotId);
       this.rememberSnapshot(cmdId, snapshotId);
       this.pushLog(`${card.name} 스타일로 바꿨습니다. 움직인 채널 ${applied.changed}개`, 'APPLIED', cmdId);
       await this.getUiState();
@@ -684,6 +783,7 @@ export class Stage1Engine {
   }
 
   private rememberSnapshot(cmdId: string, snapshotId: string): void {
+    this.snapshots.markReady(snapshotId);
     this.lastAppliedCmdId = cmdId;
     this.lastSnapshotId = snapshotId;
     this.lastSnapshotAt = Date.now();

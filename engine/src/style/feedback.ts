@@ -185,6 +185,7 @@ export class FeedbackEngine {
     const detected = this.analyze(frame);
     this.previous = frame;
     if (!detected?.shouldApply) return null;
+    if (this.alreadyCovered(detected.freqHz)) return null;
     if (this.targetChannelId && this.lastState && this.isChannelBlocked(this.targetChannelId)) {
       return null;
     }
@@ -261,6 +262,12 @@ export class FeedbackEngine {
       this.fixedFilters = this.fixedFilters.filter((item) => item.slot !== last.slot || item.path !== last.path);
     }
     return last;
+  }
+
+  /** 같은 주파수에 이미 필터가 있으면 다시 걸지 않습니다 */
+  private alreadyCovered(freqHz: number): boolean {
+    const all = [...this.liveFilters, ...this.fixedFilters];
+    return all.some((item) => Math.abs(item.freqHz - freqHz) <= Math.max(20, freqHz * 0.03));
   }
 
   private clampCut(gainDb: number): number {

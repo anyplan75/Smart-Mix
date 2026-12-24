@@ -44,6 +44,59 @@ export interface UiStateMessage {
   styles: UiStyleCard[];
   logs: UiLogEntry[];
   afs2Enabled: boolean;
+  feedbackMode: 0 | 1 | 2;
+  feedbackPath: 'afs2' | 'eq-notch';
+  feedbackFilters: UiFeedbackFilter[];
+}
+
+export interface UiFeedbackFilter {
+  kind: 'fixed' | 'live';
+  path: 'afs2' | 'eq-notch';
+  slot: number;
+  freqHz: number;
+  gainDb: number;
+  q: number;
+}
+
+export interface UiStyleEqRule {
+  frequencyHz: number;
+  deltaDb: number;
+  q?: number;
+  priority: number;
+}
+
+export interface UiStyleSendRule {
+  busIndex: number;
+  deltaDb: number;
+}
+
+export interface UiStyleFaderRule {
+  mode: 'keep' | 'delta' | 'relative' | 'mute' | 'down' | 'unmute';
+  deltaDb?: number;
+  relativeToRoles?: string[];
+  offsetDb?: number;
+  downDb?: number;
+}
+
+export interface UiStyleRoleRule {
+  roles: string[];
+  fader?: UiStyleFaderRule;
+  mute?: boolean;
+  hpfHz?: number;
+  eq?: UiStyleEqRule[];
+  sends?: UiStyleSendRule[];
+}
+
+export interface UiStyleDocument {
+  id: string;
+  name: string;
+  hint: string;
+  rules: UiStyleRoleRule[];
+}
+
+export interface UiStyleDocMessage {
+  type: 'UI_STYLE_DOC';
+  style: UiStyleDocument;
 }
 
 export interface UiMeterMessage {
@@ -55,6 +108,7 @@ export interface UiMeterMessage {
 export type UiInboundMessage =
   | UiStateMessage
   | UiMeterMessage
+  | UiStyleDocMessage
   | CommandResultMessage
   | CommandAckMessage;
 

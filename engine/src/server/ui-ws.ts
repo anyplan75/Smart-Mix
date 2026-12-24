@@ -11,6 +11,8 @@ import type { CommandAckMessage, CommandUndoMessage, ConsoleState } from '@conso
 import type { ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import type { ChannelDetail, DetailValue } from '../core/channel-detail.js';
 import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
+import type { StyleDocument } from '../style/style-engine.js';
+import type { AppliedFilter, FeedbackMode } from '../style/feedback.js';
 import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 
 export const UI_WS_PORT = 9101;
@@ -43,7 +45,15 @@ type UiInbound =
     }
   | { type: 'UI_SET_PERMISSION'; mode: PermissionMode }
   | CommandUndoMessage
-  | { type: 'UI_REQUEST_STATE' };
+  | { type: 'UI_REQUEST_STATE' }
+  | { type: 'UI_SET_FEEDBACK_MODE'; mode: FeedbackMode }
+  | { type: 'UI_UNDO_FILTER' }
+  | { type: 'UI_RESET_LIVE_FILTERS' }
+  | { type: 'UI_INJECT_FEEDBACK'; freqHz: number; levelDb?: number }
+  | { type: 'UI_LOAD_STYLE'; styleId: string }
+  | { type: 'UI_SAVE_STYLE'; style: StyleDocument }
+  | { type: 'UI_CLONE_STYLE'; styleId: string; newId: string; newName?: string }
+  | { type: 'UI_CREATE_STYLE'; style: StyleDocument };
 
 export interface UiStateMessage {
   type: 'UI_STATE';
@@ -59,6 +69,14 @@ export interface UiStateMessage {
   logs: UiLogEntry[];
   /** 가상·실제 Ui 시리즈에서 읽은 AFS2 켜짐 여부 */
   afs2Enabled: boolean;
+  feedbackMode: FeedbackMode;
+  feedbackPath: 'afs2' | 'eq-notch';
+  feedbackFilters: AppliedFilter[];
+}
+
+export interface UiStyleDocMessage {
+  type: 'UI_STYLE_DOC';
+  style: StyleDocument;
 }
 
 export interface UiMeterMessage {
@@ -75,6 +93,7 @@ export class UiWsServer {
   private server: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
   private meterTimer: ReturnType<typeof setInterval> | null = null;
+  private feedbackTimer: ReturnType<typeof setInterval> | null = null;
   /** 화면 요청과 상태 읽기를 한 줄로 세워 콘솔 조회가 겹치지 않게 합니다 */
   private workChain: Promise<void> = Promise.resolve();
   private physicalBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -115,12 +134,19 @@ export class UiWsServer {
     this.meterTimer = setInterval(() => {
       this.broadcastMeters();
     }, METER_INTERVAL_MS);
+    this.feedbackTimer = setInterval(() => {
+      void this.enqueueWork(() => this.pollFeedback());
+    }, 80);
   }
 
   async stop(): Promise<void> {
     if (this.meterTimer) {
       clearInterval(this.meterTimer);
       this.meterTimer = null;
+    }
+    if (this.feedbackTimer) {
+      clearInterval(this.feedbackTimer);
+      this.feedbackTimer = null;
     }
     for (const client of this.clients) client.close();
     this.clients.clear();
@@ -278,6 +304,90 @@ export class UiWsServer {
       await this.broadcastState();
       return;
     }
+    if (message.type === 'UI_SET_FEEDBACK_MODE') {
+      const result = this.engine.setFeedbackMode(message.mode);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_UNDO_FILTER') {
+      const result = await this.engine.undoLastFeedbackFilter();
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_RESET_LIVE_FILTERS') {
+      const result = await this.engine.resetLiveFeedbackFilters();
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_INJECT_FEEDBACK') {
+      if (!this.runtime?.clearMockFeedback()) {
+        throw new Error('가상 XR16에서만 시험용 되울림을 넣을 수 있습니다');
+      }
+      const freqHz = message.freqHz;
+      const levelDb = message.levelDb ?? -8;
+      // 폴링이 평평한 스펙트럼을 한 번 본 뒤에 봉우리를 넣어야 급상승으로 잡힙니다.
+      // 이 대기 동안 작업 줄을 막으면 폴링이 멈추므로, 잠깐 뒤에 다시 줄에 넣습니다.
+      setTimeout(() => {
+        void this.enqueueWork(async () => {
+          try {
+            if (!this.runtime?.injectMockFeedback(freqHz, levelDb)) {
+              throw new Error('가상 XR16에서만 시험용 되울림을 넣을 수 있습니다');
+            }
+            this.send(socket, {
+              type: 'COMMAND_RESULT',
+              cmdId: `ui-inject-${Date.now()}`,
+              status: 'APPLIED',
+              summary: `${Math.round(freqHz)}Hz 시험 되울림을 넣었습니다`,
+              verifiedByConsole: true,
+            });
+          } catch (error) {
+            const messageText = error instanceof Error ? error.message : '명령을 처리하지 못했습니다';
+            this.send(socket, {
+              type: 'COMMAND_RESULT',
+              cmdId: `ui-inject-${Date.now()}`,
+              status: 'FAILED',
+              summary: messageText,
+              verifiedByConsole: false,
+            });
+          }
+        });
+      }, 220);
+      return;
+    }
+    if (message.type === 'UI_LOAD_STYLE') {
+      const style = await this.engine.loadStyleDocument(message.styleId);
+      this.send(socket, { type: 'UI_STYLE_DOC', style } satisfies UiStyleDocMessage);
+      return;
+    }
+    if (message.type === 'UI_SAVE_STYLE' || message.type === 'UI_CREATE_STYLE') {
+      const saved = await this.engine.saveStyleDocument(message.style);
+      this.send(socket, { type: 'UI_STYLE_DOC', style: saved } satisfies UiStyleDocMessage);
+      this.send(socket, {
+        type: 'COMMAND_RESULT',
+        cmdId: `ui-style-save-${Date.now()}`,
+        status: 'APPLIED',
+        summary: `${saved.name} 스타일을 저장했습니다`,
+        verifiedByConsole: true,
+      });
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_CLONE_STYLE') {
+      const cloned = await this.engine.cloneStyleDocument(message.styleId, message.newId, message.newName);
+      this.send(socket, { type: 'UI_STYLE_DOC', style: cloned } satisfies UiStyleDocMessage);
+      this.send(socket, {
+        type: 'COMMAND_RESULT',
+        cmdId: `ui-style-clone-${Date.now()}`,
+        status: 'APPLIED',
+        summary: `${cloned.name} 스타일을 복제했습니다`,
+        verifiedByConsole: true,
+      });
+      await this.broadcastState();
+      return;
+    }
     if (message.type === 'COMMAND_UNDO') {
       const cmdId = 'cmdId' in message && message.cmdId ? message.cmdId : 'ui-undo';
       const snapshotId =
@@ -317,7 +427,26 @@ export class UiWsServer {
       styles: await this.engine.listStyleCards(),
       logs: this.engine.getLogs(),
       afs2Enabled,
+      ...this.feedbackFields(),
     };
+  }
+
+  private feedbackFields(): {
+    feedbackMode: FeedbackMode;
+    feedbackPath: 'afs2' | 'eq-notch';
+    feedbackFilters: AppliedFilter[];
+  } {
+    const feedback = this.engine.getFeedbackUiState();
+    return {
+      feedbackMode: feedback.mode,
+      feedbackPath: feedback.path,
+      feedbackFilters: feedback.filters,
+    };
+  }
+
+  private async pollFeedback(): Promise<void> {
+    const applied = await this.engine.pollFeedback();
+    if (applied) await this.broadcastState();
   }
 
   private broadcastMeters(): void {

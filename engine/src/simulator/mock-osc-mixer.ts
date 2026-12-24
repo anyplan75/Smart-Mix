@@ -121,7 +121,7 @@ export class MockOscMixer {
    * 예: injectFeedback(2500, -12)
    */
   injectFeedback(freqHz: number, levelDb: number): void {
-    this.rtaBins = makeFlatRta();
+    this.clearFeedback();
     let nearest = 0;
     let best = Number.POSITIVE_INFINITY;
     for (let i = 0; i < this.rtaBins.length; i += 1) {
@@ -138,6 +138,11 @@ export class MockOscMixer {
       peak.freqHz = freqHz;
       peak.levelDb = levelDb;
     }
+  }
+
+  /** 시험용 되울림 봉우리를 지우고 평평한 스펙트럼으로 되돌립니다 */
+  clearFeedback(): void {
+    this.rtaBins = makeFlatRta();
   }
 
   /** 마스터 노치 한 칸의 현재 값 */

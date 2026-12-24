@@ -272,10 +272,10 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   ): Promise<void> {
     this.ensureConnected();
     const n = slot + 1;
-    await this.send(`/main/st/eq/${n}/f`, { type: 'float', value: notch.frequencyHz });
-    await this.send(`/main/st/eq/${n}/g`, { type: 'float', value: notch.gainDb });
-    await this.send(`/main/st/eq/${n}/q`, { type: 'float', value: notch.q });
-    await this.send(`/main/st/eq/${n}/on`, notch.enabled ? 1 : 0);
+    await this.writeAndWaitEcho(`/main/st/eq/${n}/f`, { type: 'float', value: notch.frequencyHz });
+    await this.writeAndWaitEcho(`/main/st/eq/${n}/g`, { type: 'float', value: notch.gainDb });
+    await this.writeAndWaitEcho(`/main/st/eq/${n}/q`, { type: 'float', value: notch.q });
+    await this.writeAndWaitEcho(`/main/st/eq/${n}/on`, notch.enabled ? 1 : 0);
     const actual = await this.readMasterNotchNow(slot);
     if (
       Math.abs(actual.frequencyHz - notch.frequencyHz) > 2 ||
@@ -420,6 +420,14 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
       return;
     }
     await this.socket.send([address, ...args], this.port, this.host);
+  }
+
+  /** 값을 보낸 뒤 같은 주소의 메아리가 올 때까지 기다립니다 */
+  private async writeAndWaitEcho(address: string, value: unknown): Promise<void> {
+    const echo = this.waitForArmedMessage(address);
+    echo.arm();
+    await this.send(address, value);
+    await echo.promise;
   }
 
   private query(address: string): Promise<unknown[]> {

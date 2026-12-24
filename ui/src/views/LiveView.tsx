@@ -9,6 +9,7 @@
 import { useMemo, useState } from 'react';
 import type { ChannelState, ConsoleState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
+import { StyleEditorModal } from './StyleEditorModal.js';
 
 interface LiveViewProps {
   view: EngineViewState;
@@ -18,6 +19,7 @@ interface LiveViewProps {
 export function LiveView({ view, send }: LiveViewProps) {
   const [pendingStyleId, setPendingStyleId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
   const performer = view.permissionMode === 'performer';
   const roleChannels = useMemo(() => pickRoleChannels(view.consoleState), [view.consoleState]);
 
@@ -44,10 +46,96 @@ export function LiveView({ view, send }: LiveViewProps) {
   };
 
   return (
+    <div className="flex flex-col gap-4">
+      <section className="rounded-xl bg-[#181B22] p-4" data-testid="feedback-bar">
+        <h2 className="text-lg font-semibold text-red-300">자동 되울림 방지</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          {view.feedbackPath === 'afs2' ? '이 기기는 내장 AFS2 필터를 씁니다.' : '이 기기는 주파수 분석 후 노치를 겁니다.'}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {(
+            [
+              { mode: 0, label: '끄기' },
+              { mode: 1, label: '사전 점검' },
+              { mode: 2, label: '행사 중 보호' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.mode}
+              type="button"
+              disabled={performer}
+              data-testid={`feedback-mode-${item.mode}`}
+              onClick={() => send({ type: 'UI_SET_FEEDBACK_MODE', mode: item.mode })}
+              className={`rounded-md px-4 text-sm font-semibold ${
+                view.feedbackMode === item.mode ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2" data-testid="feedback-badges">
+          {view.feedbackFilters.length === 0 ? (
+            <span className="text-sm text-slate-400">지금 걸린 필터가 없습니다.</span>
+          ) : (
+            view.feedbackFilters.map((filter) => (
+              <span
+                key={`${filter.kind}-${filter.slot}-${filter.freqHz}`}
+                className={`rounded-full px-3 py-2 text-sm ${
+                  filter.kind === 'fixed' ? 'bg-amber-400 text-black' : 'bg-red-500 text-white'
+                }`}
+              >
+                {filter.kind === 'fixed' ? '고정' : '실시간'} {formatHz(filter.freqHz)} {filter.gainDb}dB
+              </span>
+            ))
+          )}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={performer}
+            data-testid="feedback-undo"
+            className="rounded-md bg-amber-400 px-4 text-sm font-semibold text-black"
+            onClick={() => send({ type: 'UI_UNDO_FILTER' })}
+          >
+            방금 잡은 필터 취소
+          </button>
+          <button
+            type="button"
+            disabled={performer}
+            data-testid="feedback-reset-live"
+            className="rounded-md bg-slate-700 px-4 text-sm"
+            onClick={() => send({ type: 'UI_RESET_LIVE_FILTERS' })}
+          >
+            실시간 필터 초기화
+          </button>
+          {view.connectionTarget === 'MOCK_XR16' ? (
+            <button
+              type="button"
+              disabled={performer}
+              data-testid="feedback-inject"
+              className="rounded-md bg-[#0F1115] px-4 text-sm text-slate-100"
+              onClick={() => send({ type: 'UI_INJECT_FEEDBACK', freqHz: 2500, levelDb: -8 })}
+            >
+              가상 콘솔에 되울림 넣기
+            </button>
+          ) : null}
+        </div>
+      </section>
+
     <div className="live-grid">
       <section className="rounded-xl bg-[#181B22] p-4">
         <h2 className="text-lg font-semibold text-cyan-300">스타일</h2>
         <p className="mt-1 text-sm text-slate-400">누르면 역할에 맞춰 소리가 천천히 바뀝니다.</p>
+        <button
+          type="button"
+          disabled={performer}
+          data-testid="style-editor-open"
+          className="mt-3 rounded-md bg-[#0F1115] px-3 text-sm text-cyan-300"
+          onClick={() => setEditorOpen(true)}
+        >
+          스타일 편집
+        </button>
         <div className="mt-3 grid gap-3">
           {(view.styles.length > 0 ? view.styles : []).map((style) => (
             <button
@@ -149,6 +237,8 @@ export function LiveView({ view, send }: LiveViewProps) {
         </ol>
       </section>
 
+      {editorOpen ? <StyleEditorModal view={view} send={send} onClose={() => setEditorOpen(false)} /> : null}
+
       {pendingStyleId ? (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-xl bg-[#181B22] p-5">
@@ -175,6 +265,7 @@ export function LiveView({ view, send }: LiveViewProps) {
           </div>
         </div>
       ) : null}
+    </div>
     </div>
   );
 }
@@ -250,4 +341,12 @@ function pickRoleChannels(state: ConsoleState | null): ChannelState[] {
 
 function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('ko-KR', { hour12: false });
+}
+
+function formatHz(freqHz: number): string {
+  if (freqHz >= 1000) {
+    const khz = freqHz / 1000;
+    return `${Number.isInteger(khz) ? khz.toFixed(0) : khz.toFixed(1)}kHz`;
+  }
+  return `${Math.round(freqHz)}Hz`;
 }

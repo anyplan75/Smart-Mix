@@ -47,6 +47,12 @@ export class SnapshotStore {
     return Date.now() - stored.createdAt <= maxAgeMs;
   }
 
+  /** 명령이 끝난 시각부터 1초를 다시 셉니다. 스타일처럼 오래 걸리는 작업 뒤에 씁니다 */
+  markReady(id: string): void {
+    const stored = this.snapshots.get(id);
+    if (stored) stored.createdAt = Date.now();
+  }
+
   /**
    * 저장해 둔 페이더·뮤트·게인·HPF·이름과, 가능하면 EQ·센드를 다시 씁니다.
    * 1초 안에 끝나야 합니다.
