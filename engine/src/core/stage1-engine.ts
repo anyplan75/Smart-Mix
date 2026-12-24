@@ -567,6 +567,8 @@ export class Stage1Engine {
     const state = await this.getUiState();
     const snapshotId = this.snapshots.capture(state);
     try {
+      // 설교·영상으로 바꾸는 순간부터 조명이 따라가지 않게, 페이더가 움직이기 전에 끕니다
+      if (!card.enableAudioLightSync) this.lightSync?.setEnabled(false);
       const applied = await this.styles.apply(this.adapter, state, card, {
         ...(this.styleRampMs !== undefined ? { durationMs: this.styleRampMs } : {}),
       });

@@ -18,6 +18,7 @@ import {
   type UiStyleCard,
   type UiStyleDocument,
   type UiFeedbackFilter,
+  type UiLightSyncState,
 } from './protocol.js';
 
 export interface EngineViewState {
@@ -43,6 +44,7 @@ export interface EngineViewState {
   feedbackPath: 'afs2' | 'eq-notch';
   feedbackFilters: UiFeedbackFilter[];
   styleDoc: UiStyleDocument | null;
+  lightSync: UiLightSyncState;
 }
 
 const emptyState: EngineViewState = {
@@ -68,6 +70,15 @@ const emptyState: EngineViewState = {
   feedbackPath: 'eq-notch',
   feedbackFilters: [],
   styleDoc: null,
+  lightSync: {
+    enabled: false,
+    deviceId: 'mock-audio',
+    devices: [{ id: 'mock-audio', name: '가상 오디오 테스트', inputChannels: 8 }],
+    rules: [],
+    lightConnected: false,
+    lightClientCount: 0,
+    lightWsUrl: '',
+  },
 };
 
 export function useEngineSocket(): {
@@ -131,12 +142,17 @@ export function useEngineSocket(): {
             feedbackMode: stateMsg.feedbackMode ?? prev.feedbackMode,
             feedbackPath: stateMsg.feedbackPath ?? prev.feedbackPath,
             feedbackFilters: stateMsg.feedbackFilters ?? prev.feedbackFilters,
+            lightSync: stateMsg.lightSync ?? prev.lightSync,
           }));
           return;
         }
         if (message.type === 'UI_METERS') {
           const meters = (message as UiMeterMessage).meters;
           setView((prev) => ({ ...prev, meters }));
+          return;
+        }
+        if (message.type === 'UI_LIGHT_STATE') {
+          setView((prev) => ({ ...prev, lightSync: message.lightSync }));
           return;
         }
         if (message.type === 'UI_STYLE_DOC') {

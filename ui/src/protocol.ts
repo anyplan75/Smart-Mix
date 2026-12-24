@@ -50,6 +50,36 @@ export interface UiStateMessage {
   feedbackMode: 0 | 1 | 2;
   feedbackPath: 'afs2' | 'eq-notch';
   feedbackFilters: UiFeedbackFilter[];
+  lightSync?: UiLightSyncState;
+}
+
+export interface UiLightDevice {
+  id: string;
+  name: string;
+  inputChannels: number;
+}
+
+export interface UiLightRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sensitivity: number;
+  level: number;
+}
+
+export interface UiLightSyncState {
+  enabled: boolean;
+  deviceId: string;
+  devices: UiLightDevice[];
+  rules: UiLightRule[];
+  lightConnected: boolean;
+  lightClientCount: number;
+  lightWsUrl: string;
+}
+
+export interface UiLightStateMessage {
+  type: 'UI_LIGHT_STATE';
+  lightSync: UiLightSyncState;
 }
 
 export interface UiFeedbackFilter {
@@ -112,6 +142,7 @@ export type UiInboundMessage =
   | UiStateMessage
   | UiMeterMessage
   | UiStyleDocMessage
+  | UiLightStateMessage
   | CommandResultMessage
   | CommandAckMessage;
 

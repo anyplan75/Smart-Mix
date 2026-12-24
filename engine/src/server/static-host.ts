@@ -18,9 +18,8 @@ import { IntercomWsServer, INTERCOM_WS_PORT } from './intercom-ws.js';
 import { loadSession, saveSession, type RuntimeSession } from './session-store.js';
 import { UiRuntime, type UiConsoleTarget } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
-import { LightBridge, LIGHT_WS_PORT } from './light-bridge.js';
-import { LightRuleEngine } from '../audio/light-rule-engine.js';
-import { LightSyncLoop, channelNumberFromId } from '../audio/light-sync-loop.js';
+import { LIGHT_WS_PORT } from './light-bridge.js';
+import { LightSyncRuntime, rolesFromChannels } from '../audio/light-sync-runtime.js';
 
 import { FIELD_HTTP_PORT } from './lan-host.js';
 
@@ -127,38 +126,22 @@ async function main(): Promise<void> {
   }
 
   const adapter = new Xr16Adapter({ timeoutMs: 2500 });
-  const lightBridge = new LightBridge({ host: '0.0.0.0', wsPort: LIGHT_WS_PORT });
-  const lightRules = new LightRuleEngine();
+  let runtimeRef: UiRuntime | null = null;
+  const light = new LightSyncRuntime({
+    host: '0.0.0.0',
+    wsPort: LIGHT_WS_PORT,
+    readRoles: async () => {
+      if (!runtimeRef) return [];
+      const state = await runtimeRef.engine.getUiState();
+      return rolesFromChannels(Object.values(state.channels));
+    },
+  });
   const engine = new Stage1Engine({
     adapter,
-    lightSync: {
-      setEnabled(enabled: boolean) {
-        lightBridge.setEnabled(enabled);
-        lightRules.setEnabled(enabled);
-      },
-      isEnabled() {
-        return lightBridge.isEnabled() && lightRules.isEnabled();
-      },
-      setKillSwitch(on: boolean) {
-        lightBridge.setKillSwitch(on);
-        lightRules.setKillSwitch(on);
-      },
-    },
+    lightSync: light.asControl(),
   });
   const runtime = new UiRuntime(engine);
-  const lightLoop = new LightSyncLoop({
-    rules: lightRules,
-    bridge: lightBridge,
-    readRoles: async () => {
-      const state = await runtime.engine.getUiState();
-      return Object.values(state.channels)
-        .map((channel) => ({
-          channel: channelNumberFromId(channel.channelId),
-          role: channel.role,
-        }))
-        .filter((item) => item.channel > 0);
-    },
-  });
+  runtimeRef = runtime;
   const saved = await loadSession();
 
   if (saved) {
@@ -174,11 +157,10 @@ async function main(): Promise<void> {
     host: '0.0.0.0',
     port: INTERCOM_WS_PORT,
   });
-  const ui = new UiWsServer({ runtime, host: '0.0.0.0', port: UI_WS_PORT });
+  const ui = new UiWsServer({ runtime, light, host: '0.0.0.0', port: UI_WS_PORT });
   await intercom.start();
   await ui.start();
-  await lightBridge.start();
-  await lightLoop.start();
+  await light.start();
   const http = await startHttp(dist, STATIC_HTTP_PORT);
   if (saved) {
     void restoreStyle(runtime, saved).then(() => {
@@ -196,7 +178,7 @@ async function main(): Promise<void> {
   console.log(`인터컴 ws://127.0.0.1:${INTERCOM_WS_PORT}`);
   console.log(`화면 소켓 ws://127.0.0.1:${UI_WS_PORT}`);
   console.log(`조명 소켓 ws://127.0.0.1:${LIGHT_WS_PORT}`);
-  console.log(`조명 소리 입력 ${lightLoop.getDeviceId()}`);
+  console.log(`조명 소리 입력 ${light.loop.getDeviceId()}`);
 
   let stopping = false;
   const shutdown = async () => {
@@ -211,8 +193,7 @@ async function main(): Promise<void> {
     await new Promise<void>((resolve) => http.close(() => resolve()));
     await ui.stop();
     await intercom.stop();
-    await lightLoop.stop();
-    await lightBridge.stop();
+    await light.stop();
     await runtime.stop();
     process.exit(0);
   };

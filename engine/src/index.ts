@@ -97,6 +97,7 @@ export {
   CHORUS_PRESET_HOLD_MS,
 } from './audio/light-rule-engine.js';
 export { LightSyncLoop, LIGHT_LOOP_INTERVAL_MS, channelNumberFromId } from './audio/light-sync-loop.js';
+export { LightSyncRuntime, rolesFromChannels } from './audio/light-sync-runtime.js';
 export { UiRuntime } from './server/ui-runtime.js';
 export {
   MockAudioDevice,

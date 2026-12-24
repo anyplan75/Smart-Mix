@@ -16,6 +16,7 @@ import type { AppliedFilter, FeedbackMode } from '../style/feedback.js';
 import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
 import { INTERCOM_WS_PORT } from './intercom-ws.js';
+import type { LightSyncRuntime } from '../audio/light-sync-runtime.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
@@ -24,6 +25,7 @@ export const METER_INTERVAL_MS = 40;
 export interface UiWsServerOptions {
   engine?: Stage1Engine;
   runtime?: UiRuntime;
+  light?: LightSyncRuntime;
   host?: string;
   port?: number;
 }
@@ -55,7 +57,11 @@ type UiInbound =
   | { type: 'UI_LOAD_STYLE'; styleId: string }
   | { type: 'UI_SAVE_STYLE'; style: StyleDocument }
   | { type: 'UI_CLONE_STYLE'; styleId: string; newId: string; newName?: string }
-  | { type: 'UI_CREATE_STYLE'; style: StyleDocument };
+  | { type: 'UI_CREATE_STYLE'; style: StyleDocument }
+  | { type: 'UI_SET_LIGHT_SYNC'; enabled: boolean }
+  | { type: 'UI_SET_LIGHT_DEVICE'; deviceId: string }
+  | { type: 'UI_SET_LIGHT_RULE'; ruleId: string; enabled?: boolean; sensitivity?: number }
+  | { type: 'UI_REQUEST_LIGHT_DEVICES' };
 
 export interface UiStateMessage {
   type: 'UI_STATE';
@@ -78,6 +84,15 @@ export interface UiStateMessage {
   feedbackMode: FeedbackMode;
   feedbackPath: 'afs2' | 'eq-notch';
   feedbackFilters: AppliedFilter[];
+  lightSync: {
+    enabled: boolean;
+    deviceId: string;
+    devices: Array<{ id: string; name: string; inputChannels: number }>;
+    rules: Array<{ id: string; name: string; enabled: boolean; sensitivity: number; level: number }>;
+    lightConnected: boolean;
+    lightClientCount: number;
+    lightWsUrl: string;
+  };
 }
 
 export interface UiStyleDocMessage {
@@ -94,6 +109,7 @@ export interface UiMeterMessage {
 export class UiWsServer {
   private engine: Stage1Engine;
   private readonly runtime: UiRuntime | null;
+  private readonly light: LightSyncRuntime | null;
   private readonly host: string;
   private readonly port: number;
   private server: WebSocketServer | null = null;
@@ -116,6 +132,7 @@ export class UiWsServer {
     }
     this.host = options.host ?? '0.0.0.0';
     this.port = options.port ?? UI_WS_PORT;
+    this.light = options.light ?? null;
   }
 
   async start(): Promise<void> {
@@ -395,6 +412,28 @@ export class UiWsServer {
       await this.broadcastState();
       return;
     }
+    if (message.type === 'UI_SET_LIGHT_SYNC') {
+      this.requireLight().setUserEnabled(Boolean(message.enabled));
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SET_LIGHT_DEVICE') {
+      await this.requireLight().setDevice(message.deviceId);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SET_LIGHT_RULE') {
+      const light = this.requireLight();
+      if (typeof message.enabled === 'boolean') light.setRuleEnabled(message.ruleId, message.enabled);
+      if (typeof message.sensitivity === 'number') light.setSensitivity(message.ruleId, message.sensitivity);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_REQUEST_LIGHT_DEVICES') {
+      await this.requireLight().refreshDevices();
+      await this.broadcastState();
+      return;
+    }
     if (message.type === 'COMMAND_UNDO') {
       const cmdId = 'cmdId' in message && message.cmdId ? message.cmdId : 'ui-undo';
       const snapshotId =
@@ -436,6 +475,7 @@ export class UiWsServer {
       logs: this.engine.getLogs(),
       afs2Enabled,
       ...this.feedbackFields(),
+      lightSync: this.lightFields(),
     };
   }
 
@@ -475,6 +515,29 @@ export class UiWsServer {
       timestamp: Date.now(),
     };
     for (const client of this.clients) this.send(client, payload);
+    if (this.light) {
+      const lightPayload = { type: 'UI_LIGHT_STATE', lightSync: this.light.getUiSnapshot() };
+      for (const client of this.clients) this.send(client, lightPayload);
+    }
+  }
+
+  private lightFields(): UiStateMessage['lightSync'] {
+    return (
+      this.light?.getUiSnapshot() ?? {
+        enabled: false,
+        deviceId: 'mock-audio',
+        devices: [{ id: 'mock-audio', name: '가상 오디오 테스트', inputChannels: 8 }],
+        rules: [],
+        lightConnected: false,
+        lightClientCount: 0,
+        lightWsUrl: '',
+      }
+    );
+  }
+
+  private requireLight(): LightSyncRuntime {
+    if (!this.light) throw new Error('이 엔진에는 소리-조명 연동이 없습니다');
+    return this.light;
   }
 
   private send(socket: WebSocket, message: unknown): void {

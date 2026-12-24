@@ -79,6 +79,11 @@ export class LightBridge {
     return this.killSwitch;
   }
 
+  /** 스마트 라이트 수신기가 몇 대 붙어 있는지 봅니다 */
+  getClientCount(): number {
+    return this.clients.size;
+  }
+
   async start(): Promise<void> {
     if (this.server) return;
     const server = new WebSocketServer({ host: this.host, port: this.wsPort });

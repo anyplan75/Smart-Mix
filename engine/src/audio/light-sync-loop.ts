@@ -36,7 +36,7 @@ export interface LightSyncLoopOptions {
 export class LightSyncLoop {
   private readonly rules: LightRuleEngine;
   private readonly bridge: LightBridge;
-  private readonly preferredDeviceId: string;
+  private preferredDeviceId: string;
   private readonly readRoles: (() => Promise<LightChannelRole[]> | LightChannelRole[]) | null;
   private stream: AudioChannelStream | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -63,9 +63,23 @@ export class LightSyncLoop {
     if (this.timer) return;
     this.stream = await openPreferredStream(this.preferredDeviceId);
     this.deviceId = this.stream.deviceId;
+    // 첫 칸은 바로 읽어, 킥이 들어오자마자 판정할 수 있게 합니다
+    void this.tick();
     this.timer = setInterval(() => {
       void this.tick();
     }, LIGHT_LOOP_INTERVAL_MS);
+  }
+
+  /** 입력 장치를 바꿉니다. 루프가 켜져 있으면 새 장치를 바로 엽니다 */
+  async setDevice(deviceId: string): Promise<string> {
+    const next = deviceId.trim() || MOCK_AUDIO_DEVICE_ID;
+    this.preferredDeviceId = next;
+    if (!this.timer) return this.deviceId;
+    this.stream?.close();
+    this.stream = await openPreferredStream(next);
+    this.deviceId = this.stream.deviceId;
+    this.envelopes.clear();
+    return this.deviceId;
   }
 
   async stop(): Promise<void> {
@@ -93,8 +107,10 @@ export class LightSyncLoop {
       if (frames.length === 0) return 0;
       const analyses = frames.map((samples, index) => this.analyze(index + 1, samples));
       const messages = this.rules.evaluate(analyses, Date.now());
-      // 상태 알림은 빼고, 실제 조명 동작만 보냅니다. 초당 30회 제한은 전송기가 지킵니다
-      const outgoing = messages.filter((item) => item.type !== 'LIGHT_SYNC_STATE');
+      // 상태 알림은 빼고, 프리셋·펄스를 색상보다 먼저 보내 초당 30회 제한에 덜 밀리게 합니다
+      const outgoing = messages
+        .filter((item) => item.type !== 'LIGHT_SYNC_STATE')
+        .sort((left, right) => lightSendOrder(left.type) - lightSendOrder(right.type));
       if (!this.rules.isEnabled() || this.rules.isKillSwitchOn()) return 0;
       if (!this.bridge.isEnabled() || this.bridge.isKillSwitchOn()) return 0;
       return this.bridge.send(outgoing);
@@ -127,6 +143,13 @@ async function openPreferredStream(deviceId: string): Promise<AudioChannelStream
     return openAudioStream(MOCK_AUDIO_DEVICE_ID);
   }
   return openAudioStream(MOCK_AUDIO_DEVICE_ID);
+}
+
+function lightSendOrder(type: string): number {
+  if (type === 'LIGHT_PRESET_TRIGGER') return 0;
+  if (type === 'LIGHT_PULSE') return 1;
+  if (type === 'LIGHT_COLOR_SHIFT') return 2;
+  return 3;
 }
 
 /** 콘솔 채널 이름 ch01을 조명 규칙이 쓰는 1번으로 바꿉니다 */

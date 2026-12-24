@@ -3,25 +3,42 @@
  * Proprietary and confidential.
  *
  * 화면을 시험할 때 가상 XR16과 화면용 서버를 같이 켭니다.
+ * 소리-조명 연동과 9102도 같이 켜서, 현장 화면 패널을 바로 시험할 수 있습니다.
  */
 
 import { Xr16Adapter } from '../adapters/xr16.js';
 import { Stage1Engine } from '../core/stage1-engine.js';
 import { UiRuntime } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
+import { LIGHT_WS_PORT } from './light-bridge.js';
+import { LightSyncRuntime, rolesFromChannels } from '../audio/light-sync-runtime.js';
 
 async function main(): Promise<void> {
   const adapter = new Xr16Adapter({ timeoutMs: 2500 });
-  const engine = new Stage1Engine({ adapter });
+  let runtimeRef: UiRuntime | null = null;
+  const light = new LightSyncRuntime({
+    host: '0.0.0.0',
+    wsPort: LIGHT_WS_PORT,
+    readRoles: async () => {
+      if (!runtimeRef) return [];
+      const state = await runtimeRef.engine.getUiState();
+      return rolesFromChannels(Object.values(state.channels));
+    },
+  });
+  const engine = new Stage1Engine({ adapter, lightSync: light.asControl() });
   const runtime = new UiRuntime(engine);
-  const server = new UiWsServer({ runtime, host: '0.0.0.0', port: UI_WS_PORT });
+  runtimeRef = runtime;
+  const server = new UiWsServer({ runtime, light, host: '0.0.0.0', port: UI_WS_PORT });
 
   await runtime.startDefault();
   await server.start();
+  await light.start();
   console.log(`가상 XR16과 화면 서버가 켜졌습니다. ws://127.0.0.1:${UI_WS_PORT}`);
+  console.log(`조명 소켓 ws://127.0.0.1:${LIGHT_WS_PORT}`);
 
   const shutdown = async () => {
     await server.stop();
+    await light.stop();
     await runtime.stop();
     process.exit(0);
   };

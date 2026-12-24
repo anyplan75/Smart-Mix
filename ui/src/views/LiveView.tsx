@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import type { ChannelState, ConsoleState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { StyleEditorModal } from './StyleEditorModal.js';
+import { LightSyncPanel } from '../components/LightSyncPanel.js';
 
 interface LiveViewProps {
   view: EngineViewState;
@@ -122,6 +123,8 @@ export function LiveView({ view, send }: LiveViewProps) {
           ) : null}
         </div>
       </section>
+
+      <LightSyncPanel view={view} send={send} />
 
     <div className="live-grid">
       <section className="rounded-xl bg-[#181B22] p-4">

@@ -14,6 +14,7 @@
     "test:stage1": "tsc -p tsconfig.json && node dist/test-stage1.js",
     "test:stage3": "tsc -p tsconfig.json && node dist/test-stage3.js",
     "test:stage4": "tsc -p tsconfig.json && node dist/test-stage4.js",
+    "test:stage6": "tsc -p tsconfig.json && node dist/test-stage6.js",
     "dev:ui": "tsc -p tsconfig.json && node dist/server/ui-dev.js"
   },
   "dependencies": {
