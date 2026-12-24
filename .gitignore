@@ -16,3 +16,11 @@ Thumbs.db
 engine/logs/
 engine/data/last-session.json
 EXE/
+
+# 앱 빌드 산출물 (소스는 커밋)
+build/
+ios/build/
+macos/build/
+**/xcuserdata/
+**/*.xcuserstate
+DerivedData/

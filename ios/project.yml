@@ -1,0 +1,35 @@
+name: SmartMix
+options:
+  bundleIdPrefix: com.anyplan75
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: ZJYZ656BL8
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  SmartMix:
+    type: application
+    platform: iOS
+    sources:
+      - path: SmartMix
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.anyplan75.smartmix
+        PRODUCT_NAME: SmartMix
+        INFOPLIST_FILE: SmartMix/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: false
+schemes:
+  SmartMix:
+    build:
+      targets:
+        SmartMix: all
+    archive:
+      config: Release
