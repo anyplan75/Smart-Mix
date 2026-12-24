@@ -1,0 +1,66 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * 명령을 실행하기 직전 상태를 메모리에 저장하고,
+ * undoSnapshotId로 1초 안에 되돌립니다.
+ */
+
+import type { ConsoleState } from '@console-ai-hub/shared';
+import type { BaseConsoleAdapter } from '../adapters/base-adapter.js';
+import { cloneConsoleState } from './default-state.js';
+
+export const UNDO_DEADLINE_MS = 1000;
+
+interface StoredSnapshot {
+  id: string;
+  createdAt: number;
+  state: ConsoleState;
+}
+
+export class SnapshotStore {
+  private readonly snapshots = new Map<string, StoredSnapshot>();
+  private seq = 0;
+
+  /** 지금 상태를 저장하고 되돌리기 번호를 돌려줍니다 */
+  capture(state: ConsoleState): string {
+    this.seq += 1;
+    const id = `snap-${this.seq}-${Date.now()}`;
+    this.snapshots.set(id, {
+      id,
+      createdAt: Date.now(),
+      state: cloneConsoleState(state),
+    });
+    return id;
+  }
+
+  get(id: string): ConsoleState | undefined {
+    const stored = this.snapshots.get(id);
+    return stored ? cloneConsoleState(stored.state) : undefined;
+  }
+
+  /**
+   * 저장해 둔 페이더·뮤트·게인·HPF·이름을 콘솔에 다시 씁니다.
+   * 1초 안에 끝나야 합니다.
+   */
+  async undo(id: string, adapter: BaseConsoleAdapter): Promise<ConsoleState> {
+    const stored = this.snapshots.get(id);
+    if (!stored) {
+      throw new Error(`스냅샷을 찾을 수 없습니다: ${id}`);
+    }
+    const started = Date.now();
+    const state = stored.state;
+    for (const channel of Object.values(state.channels)) {
+      await adapter.setChannelParam(channel.channelId, 'faderDb', channel.faderDb);
+      await adapter.setChannelParam(channel.channelId, 'mute', channel.mute);
+      await adapter.setChannelParam(channel.channelId, 'gainDb', channel.gainDb);
+      await adapter.setChannelParam(channel.channelId, 'hpfHz', channel.hpfHz);
+      await adapter.setChannelParam(channel.channelId, 'name', channel.name);
+    }
+    const elapsed = Date.now() - started;
+    if (elapsed > UNDO_DEADLINE_MS) {
+      throw new Error(`되돌리기가 ${UNDO_DEADLINE_MS}ms를 넘겼습니다: ${elapsed}ms`);
+    }
+    return cloneConsoleState(state);
+  }
+}

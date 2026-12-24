@@ -2,9 +2,9 @@
  * Copyright (c) 2026 anyplan. All Rights Reserved.
  * Proprietary and confidential.
  *
- * 엔진 뼈대.
- * 1단계에서는 shared 타입이 여기서 불러와지는지만 확인합니다.
- * 실제 콘솔 제어·AI 분석은 다음 단계에서 서버 쪽에 넣습니다.
+ * 엔진 입구.
+ * 가상 콘솔, 기기별 연결기, 안전장치를 여기서 내보냅니다.
+ * 실제 공연장 콘솔 없이도 시험할 수 있습니다.
  */
 
 import {
@@ -15,7 +15,34 @@ import {
   type StyleProfile,
 } from '@console-ai-hub/shared';
 
-/** 엔진이 들고 있을 최소 상태. 아직 기기에 연결하지 않습니다 */
+export type {
+  BaseConsoleAdapter,
+  ChannelParam,
+  ChannelParamValue,
+  PhysicalChangeCallback,
+  PhysicalChangeEvent,
+} from './adapters/base-adapter.js';
+export { ReadBackMismatchError, verifyReadBack } from './adapters/base-adapter.js';
+export { Xr16Adapter, XR16_OSC_PORT } from './adapters/xr16.js';
+export { X32M32Adapter, X32_OSC_PORT } from './adapters/x32-m32.js';
+export { UiSeriesAdapter, UI_SERIES_DEFAULT_PORT } from './adapters/ui-series.js';
+export { OscConsoleAdapter, XREMOTE_INTERVAL_MS } from './adapters/osc-console-adapter.js';
+export {
+  MANUAL_OVERRIDE_MS,
+  DANGEROUS_BOOST_DB,
+  evaluateChannelCommand,
+  evaluateMuteAll,
+  filterAutomatableChannels,
+  markManualOverride,
+  isManualOverrideActive,
+} from './core/safety-guard.js';
+export { SnapshotStore, UNDO_DEADLINE_MS } from './core/snapshot.js';
+export { rampChannelFader, DEFAULT_RAMP_MS } from './core/ramper.js';
+export { MockXr16 } from './simulator/mock-xr16.js';
+export { MockUi24r, MOCK_UI24R_PORT } from './simulator/mock-ui24r.js';
+export { createDefaultConsoleState } from './core/default-state.js';
+
+/** 엔진이 들고 있을 최소 상태 */
 export interface EngineSkeletonState {
   console: ConsoleState | null;
   lastIntercom: IntercomMessage | null;

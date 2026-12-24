@@ -1,0 +1,376 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * X32/M32/XR16이 같이 쓰는 OSC(UDP) 연결기입니다.
+ * 포트와 채널 수만 다르고, 값을 보낸 뒤 다시 읽는 규칙은 같습니다.
+ */
+
+import { once } from 'node:events';
+import { Server } from 'node-osc';
+import type { ChannelState, ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
+import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
+import {
+  dbToX32Fader,
+  formatOscChannel,
+  parseChannelNumber,
+  sleep,
+  x32FaderToDb,
+} from '../core/units.js';
+import {
+  type BaseConsoleAdapter,
+  type ChannelParam,
+  type ChannelParamValue,
+  type PhysicalChangeCallback,
+  type PhysicalChangeEvent,
+  verifyReadBack,
+} from './base-adapter.js';
+
+/** /xremote는 10초마다 다시 보내야 콘솔이 변경 소식을 계속 줍니다 */
+export const XREMOTE_INTERVAL_MS = 10_000;
+
+const READ_TIMEOUT_MS = 1500;
+const LOCAL_WRITE_GRACE_MS = 250;
+
+export interface OscAdapterOptions {
+  host?: string;
+  port: number;
+  kind: ConsoleKind;
+  timeoutMs?: number;
+}
+
+interface Waiter {
+  address: string;
+  /** 질문을 보낸 뒤에만 true. 그 전에 온 이전 소식은 조회 응답으로 쓰지 않습니다 */
+  armed: boolean;
+  resolve: (args: unknown[]) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class OscConsoleAdapter implements BaseConsoleAdapter {
+  private readonly host: string;
+  private readonly port: number;
+  private readonly kind: ConsoleKind;
+  private readonly timeoutMs: number;
+  private socket: Server | null = null;
+  private state: ConsoleState;
+  private xremoteTimer: ReturnType<typeof setInterval> | null = null;
+  private physicalListeners: PhysicalChangeCallback[] = [];
+  private waiters: Waiter[] = [];
+  private lastLocalWrite = new Map<string, number>();
+  private connected = false;
+
+  constructor(options: OscAdapterOptions) {
+    this.host = options.host ?? '127.0.0.1';
+    this.port = options.port;
+    this.kind = options.kind;
+    this.timeoutMs = options.timeoutMs ?? READ_TIMEOUT_MS;
+    this.state = createDefaultConsoleState(options.kind);
+  }
+
+  async connect(): Promise<void> {
+    if (this.connected) return;
+    this.state.connection = 'connecting';
+    const socket = new Server(0, '127.0.0.1');
+    this.socket = socket;
+    socket.on('message', (msg: unknown) => {
+      this.handleOscMessage(msg);
+    });
+    await once(socket, 'listening');
+    await this.send('/xremote');
+    this.xremoteTimer = setInterval(() => {
+      void this.send('/xremote');
+    }, XREMOTE_INTERVAL_MS);
+    this.connected = true;
+    this.state = await this.getFullState();
+    this.state.connection = 'connected';
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.xremoteTimer) {
+      clearInterval(this.xremoteTimer);
+      this.xremoteTimer = null;
+    }
+    for (const waiter of this.waiters) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error('연결이 끊어졌습니다'));
+    }
+    this.waiters = [];
+    if (this.socket) {
+      await this.socket.close();
+      this.socket = null;
+    }
+    this.connected = false;
+    this.state.connection = 'disconnected';
+  }
+
+  async getFullState(): Promise<ConsoleState> {
+    this.ensureConnected();
+    const count = this.state.capabilities.channelCount;
+    for (let n = 1; n <= count; n += 1) {
+      const channelId = `ch${String(n).padStart(2, '0')}`;
+      const channel = this.requireChannel(channelId);
+      channel.faderDb = asNumber(await this.readBackParam(channelId, 'faderDb'));
+      channel.mute = asBoolean(await this.readBackParam(channelId, 'mute'));
+      channel.gainDb = asNumber(await this.readBackParam(channelId, 'gainDb'));
+      channel.hpfHz = asNumber(await this.readBackParam(channelId, 'hpfHz'));
+      channel.name = String(await this.readBackParam(channelId, 'name'));
+    }
+    this.state.connection = this.connected ? 'connected' : 'disconnected';
+    return cloneConsoleState(this.state);
+  }
+
+  async setChannelParam(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
+    this.ensureConnected();
+    const address = this.addressFor(ch, param);
+    const oscValue = this.toOscValue(param, value);
+    this.markLocalWrite(ch, param);
+    const echo = this.waitForArmedMessage(address);
+    echo.arm();
+    await this.send(address, oscValue);
+    await echo.promise;
+    this.applyLocal(ch, param, value);
+    await verifyReadBack(this, ch, param, value);
+  }
+
+  async readBackParam(ch: string, param: ChannelParam): Promise<ChannelParamValue> {
+    this.ensureConnected();
+    const address = this.addressFor(ch, param);
+    const args = await this.query(address);
+    return this.fromOscValue(param, args[0]);
+  }
+
+  onPhysicalChange(callback: PhysicalChangeCallback): void {
+    this.physicalListeners.push(callback);
+  }
+
+  /** 마스터 음소거. 안전장치가 NEED_CONFIRM을 줄 때 씁니다 */
+  async setMasterMute(mute: boolean): Promise<void> {
+    this.ensureConnected();
+    await this.send('/main/st/mix/on', mute ? 0 : 1);
+    const args = await this.query('/main/st/mix/on');
+    const actualOn = Number(args[0]) === 1;
+    if (actualOn === mute) {
+      throw new Error('마스터 음소거 재확인에 실패했습니다');
+    }
+    this.state.master.mute = mute;
+  }
+
+  private ensureConnected(): void {
+    if (!this.connected || !this.socket) {
+      throw new Error('콘솔에 연결되어 있지 않습니다');
+    }
+  }
+
+  private requireChannel(channelId: string): ChannelState {
+    const channel = this.state.channels[channelId];
+    if (!channel) {
+      throw new Error(`없는 채널입니다: ${channelId}`);
+    }
+    return channel;
+  }
+
+  private addressFor(ch: string, param: ChannelParam): string {
+    const n = formatOscChannel(parseChannelNumber(ch));
+    switch (param) {
+      case 'faderDb':
+        return `/ch/${n}/mix/fader`;
+      case 'mute':
+        return `/ch/${n}/mix/on`;
+      case 'gainDb':
+        return this.kind === 'XR16' ? `/headamp/${String(parseChannelNumber(ch) - 1).padStart(2, '0')}/gain` : `/ch/${n}/preamp/trim`;
+      case 'hpfHz':
+        return `/ch/${n}/preamp/hpf`;
+      case 'name':
+        return `/ch/${n}/config/name`;
+    }
+  }
+
+  private toOscValue(param: ChannelParam, value: ChannelParamValue): unknown {
+    switch (param) {
+      case 'faderDb':
+        return { type: 'float', value: dbToX32Fader(asNumber(value)) };
+      case 'mute':
+        return asBoolean(value) ? 0 : 1;
+      case 'gainDb':
+      case 'hpfHz':
+        return { type: 'float', value: asNumber(value) };
+      case 'name':
+        return String(value);
+    }
+  }
+
+  private fromOscValue(param: ChannelParam, raw: unknown): ChannelParamValue {
+    switch (param) {
+      case 'faderDb':
+        return x32FaderToDb(Number(raw));
+      case 'mute':
+        return Number(raw) === 0;
+      case 'gainDb':
+      case 'hpfHz':
+        return Number(raw);
+      case 'name':
+        return String(raw ?? '');
+    }
+  }
+
+  private applyLocal(ch: string, param: ChannelParam, value: ChannelParamValue): void {
+    const channel = this.requireChannel(ch);
+    switch (param) {
+      case 'faderDb':
+        channel.faderDb = asNumber(value);
+        break;
+      case 'mute':
+        channel.mute = asBoolean(value);
+        break;
+      case 'gainDb':
+        channel.gainDb = asNumber(value);
+        break;
+      case 'hpfHz':
+        channel.hpfHz = asNumber(value);
+        break;
+      case 'name':
+        channel.name = String(value);
+        break;
+    }
+  }
+
+  private markLocalWrite(ch: string, param: ChannelParam): void {
+    this.lastLocalWrite.set(`${ch}:${param}`, Date.now());
+  }
+
+  private wasRecentLocalWrite(ch: string, param: ChannelParam): boolean {
+    const at = this.lastLocalWrite.get(`${ch}:${param}`);
+    return at !== undefined && Date.now() - at < LOCAL_WRITE_GRACE_MS;
+  }
+
+  private async send(address: string, ...args: unknown[]): Promise<void> {
+    if (!this.socket) throw new Error('소켓이 없습니다');
+    if (args.length === 0) {
+      await this.socket.send(address, this.port, this.host);
+      return;
+    }
+    await this.socket.send([address, ...args], this.port, this.host);
+  }
+
+  private query(address: string): Promise<unknown[]> {
+    const pending = this.waitForArmedMessage(address);
+    pending.arm();
+    return this.send(address).then(() => pending.promise);
+  }
+
+  /**
+   * 조회·설정 메아리를 기다립니다.
+   * arm() 하기 전에 도착한 패킷은 이전 명령의 늦은 소식으로 보고 응답으로 쓰지 않습니다.
+   */
+  private waitForArmedMessage(address: string): {
+    promise: Promise<unknown[]>;
+    arm: () => void;
+  } {
+    let waiter: Waiter | undefined;
+    const promise = new Promise<unknown[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((w) => w.timer !== timer);
+        reject(new Error(`콘솔 응답이 없습니다: ${address}`));
+      }, this.timeoutMs);
+      waiter = { address, armed: false, resolve, reject, timer };
+      this.waiters.push(waiter);
+    });
+    return {
+      promise,
+      arm: () => {
+        if (waiter) waiter.armed = true;
+      },
+    };
+  }
+
+  private handleOscMessage(msg: unknown): void {
+    if (!Array.isArray(msg) || typeof msg[0] !== 'string') return;
+    const address = msg[0];
+    const args = msg.slice(1);
+    const waiter = this.waiters.find((w) => w.address === address && w.armed);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      this.waiters = this.waiters.filter((w) => w !== waiter);
+      waiter.resolve(args.map(unwrapOscArg));
+      this.applyIncoming(address, args, false);
+      return;
+    }
+    this.applyIncoming(address, args, true);
+  }
+
+  private applyIncoming(address: string, args: unknown[], notifyPhysical: boolean): void {
+    const parsed = parseOscChannelAddress(address, this.kind);
+    if (!parsed) return;
+    const { channelId, param } = parsed;
+    const value = this.fromOscValue(param, unwrapOscArg(args[0]));
+    this.applyLocal(channelId, param, value);
+    if (!notifyPhysical) return;
+    if (this.wasRecentLocalWrite(channelId, param)) return;
+    const event: PhysicalChangeEvent = {
+      channelId,
+      param,
+      value,
+      timestamp: Date.now(),
+    };
+    for (const listener of this.physicalListeners) {
+      listener(event);
+    }
+  }
+}
+
+function parseOscChannelAddress(
+  address: string,
+  kind: ConsoleKind,
+): { channelId: string; param: ChannelParam } | null {
+  const ch = /^\/ch\/(\d+)\/(mix\/fader|mix\/on|preamp\/trim|preamp\/hpf|config\/name)$/.exec(address);
+  if (ch && ch[1] && ch[2]) {
+    const channelId = `ch${ch[1]}`;
+    const paramMap: Record<string, ChannelParam> = {
+      'mix/fader': 'faderDb',
+      'mix/on': 'mute',
+      'preamp/trim': 'gainDb',
+      'preamp/hpf': 'hpfHz',
+      'config/name': 'name',
+    };
+    const param = paramMap[ch[2]];
+    if (!param) return null;
+    return { channelId, param };
+  }
+  if (kind === 'XR16') {
+    const head = /^\/headamp\/(\d+)\/gain$/.exec(address);
+    if (head && head[1] !== undefined) {
+      const n = Number.parseInt(head[1], 10) + 1;
+      return { channelId: `ch${String(n).padStart(2, '0')}`, param: 'gainDb' };
+    }
+  }
+  return null;
+}
+
+function unwrapOscArg(raw: unknown): unknown {
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    return (raw as { value: unknown }).value;
+  }
+  return raw;
+}
+
+function asNumber(value: ChannelParamValue | unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    throw new Error(`숫자가 아닙니다: ${String(value)}`);
+  }
+  return n;
+}
+
+function asBoolean(value: ChannelParamValue | unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (value === 1 || value === '1' || value === 'true') return true;
+  if (value === 0 || value === '0' || value === 'false') return false;
+  return Boolean(value);
+}
+
+/** 테스트에서 유지 신호 간격을 확인할 때 잠깐 기다립니다 */
+export async function waitMs(ms: number): Promise<void> {
+  await sleep(ms);
+}

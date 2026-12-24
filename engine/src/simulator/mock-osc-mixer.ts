@@ -1,0 +1,226 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * XR16/X32가 주고받는 OSC 응답을 메모리에서 흉내 내는 공통 뼈대입니다.
+ */
+
+import { once } from 'node:events';
+import { Server } from 'node-osc';
+import type { ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
+import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
+import {
+  dbToX32Fader,
+  formatOscChannel,
+  sleep,
+  x32FaderToDb,
+} from '../core/units.js';
+
+interface RemoteClient {
+  address: string;
+  port: number;
+  until: number;
+}
+
+export interface MockOscOptions {
+  host?: string;
+  port: number;
+  kind: ConsoleKind;
+}
+
+export class MockOscMixer {
+  readonly kind: ConsoleKind;
+  readonly port: number;
+  private readonly host: string;
+  private server: Server | null = null;
+  private state: ConsoleState;
+  private clients: RemoteClient[] = [];
+  private delayMs = 0;
+  private failMode = false;
+  private queue: Promise<void> = Promise.resolve();
+  xremoteCount = 0;
+
+  constructor(options: MockOscOptions) {
+    this.host = options.host ?? '127.0.0.1';
+    this.port = options.port;
+    this.kind = options.kind;
+    this.state = createDefaultConsoleState(options.kind);
+    this.state.connection = 'connected';
+  }
+
+  async start(): Promise<void> {
+    if (this.server) return;
+    const server = new Server(this.port, this.host);
+    this.server = server;
+    server.on('message', (msg: unknown, rinfo: { address: string; port: number }) => {
+      this.queue = this.queue.then(() => this.handleMessage(msg, rinfo)).catch(() => undefined);
+    });
+    await once(server, 'listening');
+  }
+
+  async stop(): Promise<void> {
+    if (!this.server) return;
+    await this.server.close();
+    this.server = null;
+    this.clients = [];
+  }
+
+  getState(): ConsoleState {
+    return cloneConsoleState(this.state);
+  }
+
+  /** 사람이 페이더를 직접 민 것처럼 만듭니다 */
+  async forcePhysicalFader(channelId: string, faderDb: number): Promise<void> {
+    const channel = this.requireChannel(channelId);
+    channel.faderDb = faderDb;
+    const n = formatOscChannel(Number.parseInt(channelId.slice(2), 10));
+    await this.broadcast(`/ch/${n}/mix/fader`, dbToX32Fader(faderDb));
+  }
+
+  /** 응답을 일부러 늦춥니다 */
+  setDelay(ms: number): void {
+    this.delayMs = Math.max(0, ms);
+  }
+
+  /** 통신 오류처럼 응답을 끊습니다 */
+  setError(enabled: boolean): void {
+    this.failMode = enabled;
+  }
+
+  private requireChannel(channelId: string) {
+    const channel = this.state.channels[channelId];
+    if (!channel) throw new Error(`없는 채널입니다: ${channelId}`);
+    return channel;
+  }
+
+  private async handleMessage(
+    msg: unknown,
+    rinfo: { address: string; port: number },
+  ): Promise<void> {
+    if (this.failMode) return;
+    if (this.delayMs > 0) await sleep(this.delayMs);
+    if (!Array.isArray(msg) || typeof msg[0] !== 'string') return;
+    const address = msg[0];
+    const args = msg.slice(1);
+    if (address === '/xremote') {
+      this.xremoteCount += 1;
+      this.rememberClient(rinfo);
+      return;
+    }
+    if (args.length === 0) {
+      const value = this.readAddress(address);
+      if (value === undefined) return;
+      await this.reply(rinfo, address, value);
+      return;
+    }
+    this.writeAddress(address, args[0]);
+    await this.broadcast(address, args[0]);
+    await this.reply(rinfo, address, args[0]);
+  }
+
+  private rememberClient(rinfo: { address: string; port: number }): void {
+    const until = Date.now() + 10_000;
+    const existing = this.clients.find((c) => c.address === rinfo.address && c.port === rinfo.port);
+    if (existing) {
+      existing.until = until;
+      return;
+    }
+    this.clients.push({ address: rinfo.address, port: rinfo.port, until });
+  }
+
+  private readAddress(address: string): unknown {
+    if (address === '/main/st/mix/on') {
+      return this.state.master.mute ? 0 : 1;
+    }
+    const parsed = this.parseAddress(address);
+    if (!parsed) return undefined;
+    const channel = this.requireChannel(parsed.channelId);
+    switch (parsed.param) {
+      case 'fader':
+        return dbToX32Fader(channel.faderDb);
+      case 'on':
+        return channel.mute ? 0 : 1;
+      case 'gain':
+        return channel.gainDb;
+      case 'hpf':
+        return channel.hpfHz;
+      case 'name':
+        return channel.name;
+    }
+  }
+
+  private writeAddress(address: string, raw: unknown): void {
+    if (address === '/main/st/mix/on') {
+      this.state.master.mute = Number(raw) === 0;
+      return;
+    }
+    const parsed = this.parseAddress(address);
+    if (!parsed) return;
+    const channel = this.requireChannel(parsed.channelId);
+    const value = unwrapOsc(raw);
+    switch (parsed.param) {
+      case 'fader':
+        channel.faderDb = x32FaderToDb(Number(value));
+        break;
+      case 'on':
+        channel.mute = Number(value) === 0;
+        break;
+      case 'gain':
+        channel.gainDb = Number(value);
+        break;
+      case 'hpf':
+        channel.hpfHz = Number(value);
+        break;
+      case 'name':
+        channel.name = String(value);
+        break;
+    }
+  }
+
+  private parseAddress(
+    address: string,
+  ): { channelId: string; param: 'fader' | 'on' | 'gain' | 'hpf' | 'name' } | null {
+    const ch = /^\/ch\/(\d+)\/(mix\/fader|mix\/on|preamp\/trim|preamp\/hpf|config\/name)$/.exec(address);
+    if (ch && ch[1] && ch[2]) {
+      const paramMap = {
+        'mix/fader': 'fader',
+        'mix/on': 'on',
+        'preamp/trim': 'gain',
+        'preamp/hpf': 'hpf',
+        'config/name': 'name',
+      } as const;
+      return { channelId: `ch${ch[1]}`, param: paramMap[ch[2] as keyof typeof paramMap] };
+    }
+    const head = /^\/headamp\/(\d+)\/gain$/.exec(address);
+    if (head && head[1] !== undefined) {
+      const n = Number.parseInt(head[1], 10) + 1;
+      return { channelId: `ch${String(n).padStart(2, '0')}`, param: 'gain' };
+    }
+    return null;
+  }
+
+  private async reply(
+    rinfo: { address: string; port: number },
+    address: string,
+    value: unknown,
+  ): Promise<void> {
+    if (!this.server) return;
+    await this.server.send([address, value], rinfo.port, rinfo.address);
+  }
+
+  private async broadcast(address: string, value: unknown): Promise<void> {
+    if (!this.server) return;
+    const now = Date.now();
+    this.clients = this.clients.filter((c) => c.until > now);
+    for (const client of this.clients) {
+      await this.server.send([address, value], client.port, client.address);
+    }
+  }
+}
+
+function unwrapOsc(raw: unknown): unknown {
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    return (raw as { value: unknown }).value;
+  }
+  return raw;
+}

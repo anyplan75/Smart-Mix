@@ -3,18 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "콘솔 제어 엔진 뼈대 — 실제 기기 제어는 아직 없음",
+  "description": "콘솔 연결기, 가상 콘솔, 안전장치",
   "license": "UNLICENSED",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/engine.test.js"
   },
   "dependencies": {
-    "@console-ai-hub/shared": "workspace:*"
+    "@console-ai-hub/shared": "workspace:*",
+    "node-osc": "^11.7.2",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "typescript": "~5.9.3"
   }
 }
