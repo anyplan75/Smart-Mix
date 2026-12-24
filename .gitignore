@@ -13,4 +13,6 @@ secrets/
 .DS_Store
 Thumbs.db
 *.log
+engine/logs/
+engine/data/last-session.json
 EXE/

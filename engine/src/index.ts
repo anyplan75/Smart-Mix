@@ -83,6 +83,7 @@ export {
 } from './server/intercom-ws.js';
 export { CONFIRM_TTL_MS } from './core/stage1-engine.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
+export { STATIC_HTTP_PORT } from './server/static-host.js';
 export { UiRuntime } from './server/ui-runtime.js';
 
 /** 엔진이 들고 있을 최소 상태 */

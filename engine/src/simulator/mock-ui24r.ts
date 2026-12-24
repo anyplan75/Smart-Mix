@@ -2,8 +2,9 @@
  * Copyright (c) 2026 anyplan. All Rights Reserved.
  * Proprietary and confidential.
  *
- * 실제 Ui24R처럼 WebSocket 8080에서 글자 명령에 대답하는 가상 서버입니다.
- * 시험용 기본 포트는 8080이고, 실제 장비의 80 포트와는 다릅니다.
+ * 실제 Ui24R처럼 WebSocket에서 글자 명령에 대답하는 가상 서버입니다.
+ * 시험용 기본 포트는 18080입니다. 현장 화면 HTTP가 8080을 쓰므로 겹치지 않게 했습니다.
+ * 실제 장비의 80 포트와는 다릅니다.
  */
 
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -18,7 +19,7 @@ import {
 } from '../core/channel-detail.js';
 import { dbToUiMix, sleep, uiMixToDb } from '../core/units.js';
 
-export const MOCK_UI24R_PORT = 8080;
+export const MOCK_UI24R_PORT = 18080;
 
 export interface MockUi24rOptions {
   host?: string;
