@@ -78,7 +78,7 @@ final class EngineHost {
         process.arguments = [watchdog.path]
         process.currentDirectoryURL = root
         var env = ProcessInfo.processInfo.environment
-        let extras = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"]
+        let extras = ["/opt/homebrew/bin", "/usr/local/bin", realHomeDirectory().appendingPathComponent(".local/bin").path]
         let path = (extras + [env["PATH"] ?? ""]).joined(separator: ":")
         env["PATH"] = path
         process.environment = env
@@ -96,7 +96,7 @@ final class EngineHost {
         process.arguments = ["build"]
         process.currentDirectoryURL = root
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "")
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(realHomeDirectory().appendingPathComponent(".local/bin").path):" + (env["PATH"] ?? "")
         process.environment = env
         try process.run()
         process.waitUntilExit()
@@ -114,7 +114,7 @@ final class EngineHost {
         if let saved = UserDefaults.standard.string(forKey: "smartmix.projectRoot") {
             candidates.append(URL(fileURLWithPath: saved, isDirectory: true))
         }
-        candidates.append(URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Dev/Smart-Mix"))
+        candidates.append(realHomeDirectory().appendingPathComponent("Dev/Smart-Mix"))
         var walk = Bundle.main.bundleURL
         for _ in 0..<8 {
             candidates.append(walk)
@@ -130,6 +130,14 @@ final class EngineHost {
         throw EngineHostError.missingProject
     }
 
+    // 샌드박스에서는 NSHomeDirectory()가 앱 상자 안을 가리키므로, 실제 사용자 홈을 씁니다.
+    private func realHomeDirectory() -> URL {
+        if let pw = getpwuid(getuid()) {
+            return URL(fileURLWithPath: String(cString: pw.pointee.pw_dir), isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
     private func findNode() throws -> URL {
         try findTool(named: "node")
     }
@@ -142,7 +150,7 @@ final class EngineHost {
         let paths = [
             "/opt/homebrew/bin/\(named)",
             "/usr/local/bin/\(named)",
-            NSHomeDirectory() + "/.local/bin/\(named)",
+            realHomeDirectory().appendingPathComponent(".local/bin/\(named)").path,
         ]
         for path in paths where FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
