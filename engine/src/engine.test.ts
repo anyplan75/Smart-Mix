@@ -67,6 +67,17 @@ import {
   openAudioStream,
 } from './audio/multitrack-analyzer.js';
 import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from './simulator/mock-audio.js';
+import {
+  CHORUS_PRESET_COOLDOWN_MS,
+  LightRuleEngine,
+} from './audio/light-rule-engine.js';
+import {
+  LIGHT_SEND_LIMIT_PER_SEC,
+  LightBridge,
+  createOscReceiver,
+} from './server/light-bridge.js';
+import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
+import type { LightMessage } from '@console-ai-hub/shared';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -1113,6 +1124,200 @@ describe('조명용 오디오 분석', () => {
     assert.equal(messages.some((item) => item.type === 'LIGHT_SYNC_STATE'), true);
   });
 });
+
+describe('조명 규칙과 전송', () => {
+  it('가상 킥이 조명 펄스를 만든다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    const channels = analyzeMockWindow(new MockAudioDevice());
+    const messages = engine.evaluate(channels, 1000);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_PULSE' && item.ruleId === 'kick-pulse'), true);
+  });
+
+  it('가상 건반 음높낮이를 색상 값으로 바꾼다', () => {
+    const mock = new MockAudioDevice();
+    mock.read(ANALYSIS_SAMPLE_RATE / 10);
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    const messages = engine.evaluate(analyzeMockWindow(mock), 1200);
+    const color = messages.find((item) => item.type === 'LIGHT_COLOR_SHIFT');
+    assert.ok(color && color.type === 'LIGHT_COLOR_SHIFT');
+    assert.ok(color.pitchHz >= 130 && color.pitchHz <= 1046);
+    assert.ok(color.normalizedValue >= 0 && color.normalizedValue <= 1);
+  });
+
+  it('인도자 음량과 드럼이 1초 유지되면 후렴 프리셋을 만든다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    const quiet = chorusFrame(0.2, 0.7);
+    const loud = chorusFrame(0.7, 0.7);
+    engine.evaluate(quiet, 0);
+    engine.evaluate(loud, 100);
+    const early = engine.evaluate(loud, 900);
+    assert.equal(early.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), false);
+    const ready = engine.evaluate(loud, 1200);
+    const preset = ready.find((item) => item.type === 'LIGHT_PRESET_TRIGGER');
+    assert.ok(preset && preset.type === 'LIGHT_PRESET_TRIGGER');
+    assert.equal(preset.presetName, 'CHORUS_BRIGHT');
+  });
+
+  it('후렴 프리셋은 4초 동안 다시 실행하지 않는다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    engine.evaluate(chorusFrame(0.2, 0.7), 0);
+    engine.evaluate(chorusFrame(0.7, 0.7), 100);
+    const first = engine.evaluate(chorusFrame(0.7, 0.7), 1200);
+    assert.equal(first.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), true);
+    const blocked = engine.evaluate(chorusFrame(0.7, 0.7), 1200 + CHORUS_PRESET_COOLDOWN_MS - 10);
+    assert.equal(blocked.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), false);
+    const again = engine.evaluate(chorusFrame(0.7, 0.7), 1200 + CHORUS_PRESET_COOLDOWN_MS);
+    assert.equal(again.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), true);
+  });
+
+  it('killSwitch를 켜면 조명 자동 신호가 바로 멈춘다', () => {
+    const engine = new LightRuleEngine();
+    engine.setEnabled(true);
+    engine.setKillSwitch(true);
+    const messages = engine.evaluate(analyzeMockWindow(new MockAudioDevice()), 1000);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_PULSE'), false);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_COLOR_SHIFT'), false);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), false);
+  });
+
+  it('설교로 바꾸면 소리-조명 연동이 꺼진다', async () => {
+    const mock = new MockXr16({ port: 11048 });
+    const adapter = new Xr16Adapter({ port: 11048, timeoutMs: 2000 });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-light-style-'));
+    const bridge = new LightBridge({ host: '127.0.0.1', wsPort: 19122, oscPort: 19123 });
+    const rules = new LightRuleEngine();
+    const engine = new Stage1Engine({
+      adapter,
+      styleRampMs: 40,
+      stylesDir: dir,
+      lightSync: {
+        setEnabled(enabled: boolean) {
+          bridge.setEnabled(enabled);
+          rules.setEnabled(enabled);
+        },
+        isEnabled() {
+          return bridge.isEnabled() && rules.isEnabled();
+        },
+      },
+    });
+    await mock.start();
+    try {
+      await engine.start();
+      const worship = await engine.applyStyle('worship');
+      assert.equal(worship.status, 'APPLIED');
+      assert.equal(engine.isAudioLightSyncEnabled(), true);
+      const sermon = await engine.applyStyle('sermon');
+      assert.equal(sermon.status, 'APPLIED');
+      assert.equal(engine.isAudioLightSyncEnabled(), false);
+      const prayer = await engine.applyStyle('prayer');
+      assert.equal(prayer.status, 'APPLIED');
+      assert.equal(engine.isAudioLightSyncEnabled(), true);
+      const video = await engine.applyStyle('video');
+      assert.equal(video.status, 'APPLIED');
+      assert.equal(engine.isAudioLightSyncEnabled(), false);
+    } finally {
+      await engine.stop();
+      await mock.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('조명 신호는 초당 30회를 넘기지 않는다', async () => {
+    const bridge = new LightBridge({ host: '127.0.0.1', wsPort: 19124, oscHost: '127.0.0.1', oscPort: 19125 });
+    await bridge.start();
+    bridge.setEnabled(true);
+    try {
+      const burst: LightMessage[] = Array.from({ length: 40 }, (_, index) => ({
+        type: 'LIGHT_PULSE',
+        ruleId: `pulse-${index}`,
+        intensity: 0.5,
+        durationMs: 80,
+      }));
+      const sent = await bridge.send(burst);
+      assert.equal(sent, LIGHT_SEND_LIMIT_PER_SEC);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it('WebSocket과 OSC로 조명 신호를 로컬 수신기에 보낸다', async () => {
+    const bridge = new LightBridge({ host: '127.0.0.1', wsPort: 19126, oscHost: '127.0.0.1', oscPort: 19127 });
+    const osc = await createOscReceiver(19127);
+    await bridge.start();
+    bridge.setEnabled(true);
+    const socket = new WebSocket('ws://127.0.0.1:19126');
+    const received: LightMessage[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => resolve());
+        socket.once('error', reject);
+      });
+      socket.on('message', (data) => {
+        received.push(JSON.parse(String(data)) as LightMessage);
+      });
+      const payload: LightMessage[] = [
+        { type: 'LIGHT_PULSE', ruleId: 'kick-pulse', intensity: 0.8, durationMs: 120 },
+        { type: 'LIGHT_COLOR_SHIFT', ruleId: 'keys-color', pitchHz: 261.63, normalizedValue: 0.14 },
+        { type: 'LIGHT_PRESET_TRIGGER', presetName: 'CHORUS_BRIGHT', fadeMs: 300 },
+      ];
+      const sent = await bridge.send(payload);
+      assert.equal(sent, 3);
+      await waitMs(80);
+      assert.equal(received.some((item) => item.type === 'LIGHT_PULSE'), true);
+      assert.equal(received.some((item) => item.type === 'LIGHT_COLOR_SHIFT'), true);
+      assert.equal(received.some((item) => item.type === 'LIGHT_PRESET_TRIGGER'), true);
+      assert.equal(osc.messages.some((item) => item.address === '/light/pulse'), true);
+      assert.equal(osc.messages.some((item) => item.address === '/light/color'), true);
+      assert.equal(osc.messages.some((item) => item.address === '/light/preset'), true);
+
+      bridge.setEnabled(false);
+      const blocked = await bridge.send(payload);
+      assert.equal(blocked, 0);
+      bridge.setEnabled(true);
+      bridge.setKillSwitch(true);
+      const killed = await bridge.send(payload);
+      assert.equal(killed, 0);
+    } finally {
+      socket.close();
+      await bridge.stop();
+      await osc.close();
+    }
+  });
+});
+
+function analyzeMockWindow(mock: MockAudioDevice): ChannelAnalysis[] {
+  const frames = mock.read(ANALYSIS_FRAME_SIZE);
+  return frames.map((samples, index) =>
+    analyzeChannel(
+      index + 1,
+      samples,
+      ANALYSIS_SAMPLE_RATE,
+      index === 0 ? { lowHz: 60, highHz: 90 } : { lowHz: 80, highHz: 1200 },
+      { value: 0 },
+      20,
+      80,
+    ),
+  );
+}
+
+function chorusFrame(leader: number, drums: number): ChannelAnalysis[] {
+  return [
+    { channel: 1, bandDb: -20, pitchHz: 70, envelope: drums },
+    { channel: 2, bandDb: -18, pitchHz: 220, envelope: leader },
+    { channel: 3, bandDb: -16, pitchHz: 90, envelope: drums },
+    { channel: 5, bandDb: -22, pitchHz: 261.63, envelope: 0.4 },
+  ];
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 describe('지연', () => {
   it('XR16 응답이 늦어도 다시 읽는다', async () => {

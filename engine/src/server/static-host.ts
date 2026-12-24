@@ -4,7 +4,7 @@
  *
  * 현장 실행 입구입니다.
  * 빌드된 화면을 HTTP 8080에서 보여 주고,
- * 인터컴 9100과 화면 소켓 9101을 같이 켭니다.
+ * 인터컴 9100, 화면 소켓 9101, 조명 소켓 9102를 같이 켭니다.
  * 엔진 하나만 켜면 맥·윈도우·아이패드 브라우저로 들어올 수 있습니다.
  */
 
@@ -18,6 +18,8 @@ import { IntercomWsServer, INTERCOM_WS_PORT } from './intercom-ws.js';
 import { loadSession, saveSession, type RuntimeSession } from './session-store.js';
 import { UiRuntime, type UiConsoleTarget } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
+import { LightBridge, LIGHT_WS_PORT } from './light-bridge.js';
+import { LightRuleEngine } from '../audio/light-rule-engine.js';
 
 import { FIELD_HTTP_PORT } from './lan-host.js';
 
@@ -124,7 +126,24 @@ async function main(): Promise<void> {
   }
 
   const adapter = new Xr16Adapter({ timeoutMs: 2500 });
-  const engine = new Stage1Engine({ adapter });
+  const lightBridge = new LightBridge({ host: '0.0.0.0', wsPort: LIGHT_WS_PORT });
+  const lightRules = new LightRuleEngine();
+  const engine = new Stage1Engine({
+    adapter,
+    lightSync: {
+      setEnabled(enabled: boolean) {
+        lightBridge.setEnabled(enabled);
+        lightRules.setEnabled(enabled);
+      },
+      isEnabled() {
+        return lightBridge.isEnabled() && lightRules.isEnabled();
+      },
+      setKillSwitch(on: boolean) {
+        lightBridge.setKillSwitch(on);
+        lightRules.setKillSwitch(on);
+      },
+    },
+  });
   const runtime = new UiRuntime(engine);
   const saved = await loadSession();
 
@@ -144,6 +163,7 @@ async function main(): Promise<void> {
   const ui = new UiWsServer({ runtime, host: '0.0.0.0', port: UI_WS_PORT });
   await intercom.start();
   await ui.start();
+  await lightBridge.start();
   const http = await startHttp(dist, STATIC_HTTP_PORT);
   if (saved) {
     void restoreStyle(runtime, saved).then(() => {
@@ -160,6 +180,7 @@ async function main(): Promise<void> {
   console.log(`현장 화면 http://127.0.0.1:${STATIC_HTTP_PORT}`);
   console.log(`인터컴 ws://127.0.0.1:${INTERCOM_WS_PORT}`);
   console.log(`화면 소켓 ws://127.0.0.1:${UI_WS_PORT}`);
+  console.log(`조명 소켓 ws://127.0.0.1:${LIGHT_WS_PORT}`);
 
   let stopping = false;
   const shutdown = async () => {
@@ -174,6 +195,7 @@ async function main(): Promise<void> {
     await new Promise<void>((resolve) => http.close(() => resolve()));
     await ui.stop();
     await intercom.stop();
+    await lightBridge.stop();
     await runtime.stop();
     process.exit(0);
   };

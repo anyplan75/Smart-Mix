@@ -2,6 +2,7 @@
   "id": "worship",
   "name": "찬양팀",
   "hint": "인도 목소리를 성가대보다 조금 앞에 두고, 노래와 악기를 정리합니다",
+  "enableAudioLightSync": true,
   "rules": [
     {
       "roles": ["worship_leader", "인도자", "인도", "host"],

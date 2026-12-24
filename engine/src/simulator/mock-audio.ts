@@ -3,7 +3,8 @@
  * Proprietary and confidential.
  *
  * 실제 콘솔 USB 없이 다중 트랙 소리를 만듭니다.
- * 1번 채널은 70Hz 킥 펄스, 5번 채널은 건반 음계가 올라갔다 내려갑니다.
+ * 1번 채널은 70Hz 킥, 2번은 인도자 목소리, 3번은 드럼 전체 에너지,
+ * 5번은 건반 음계가 올라갔다 내려갑니다.
  */
 
 export const MOCK_AUDIO_SAMPLE_RATE = 48000;
@@ -18,6 +19,8 @@ const KICK_HZ = 70;
 const KICK_PERIOD_SEC = 0.5;
 const KICK_LENGTH_SEC = 0.12;
 const NOTE_LENGTH_SEC = 0.35;
+const LEADER_HZ = 220;
+const DRUM_HZ = 90;
 
 export class MockAudioDevice {
   readonly sampleRate = MOCK_AUDIO_SAMPLE_RATE;
@@ -35,6 +38,8 @@ export class MockAudioDevice {
     for (let i = 0; i < frameCount; i += 1) {
       const time = (this.cursor + i) / this.sampleRate;
       channels[0]![i] = kickSample(time);
+      channels[1]![i] = leaderSample(time);
+      channels[2]![i] = drumSample(time);
       channels[4]![i] = keyboardSample(time);
     }
     this.cursor += frameCount;
@@ -51,6 +56,18 @@ function kickSample(time: number): number {
   if (phase > KICK_LENGTH_SEC) return 0;
   const decay = Math.exp(-phase * 28);
   return Math.sin(2 * Math.PI * KICK_HZ * time) * decay * 0.9;
+}
+
+/** 처음에는 작게 두었다가, 0.4초 뒤부터 후렴처럼 크게 부릅니다 */
+function leaderSample(time: number): number {
+  const rise = time < 0.4 ? 0.12 : Math.min(0.75, 0.12 + (time - 0.4) * 1.4);
+  return Math.sin(2 * Math.PI * LEADER_HZ * time) * rise;
+}
+
+/** 드럼 전체가 계속 크게 울리는 소리 */
+function drumSample(time: number): number {
+  const pulse = 0.55 + 0.25 * Math.sin(2 * Math.PI * 2 * time);
+  return Math.sin(2 * Math.PI * DRUM_HZ * time) * pulse;
 }
 
 function keyboardSample(time: number): number {

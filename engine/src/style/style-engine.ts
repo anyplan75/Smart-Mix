@@ -66,6 +66,8 @@ export interface StyleDocument {
   id: string;
   name: string;
   hint: string;
+  /** 찬양팀·기도회는 켜고, 설교·영상 상영은 끕니다 */
+  enableAudioLightSync: boolean;
   rules: StyleRoleRule[];
 }
 
@@ -142,6 +144,7 @@ export function defaultStyleDocuments(): StyleDocument[] {
       id: 'worship',
       name: '찬양팀',
       hint: '인도 목소리를 성가대보다 조금 앞에 두고, 노래와 악기를 정리합니다',
+      enableAudioLightSync: true,
       rules: [
         {
           roles: ['worship_leader', '인도자', '인도', 'host'],
@@ -173,6 +176,7 @@ export function defaultStyleDocuments(): StyleDocument[] {
       id: 'sermon',
       name: '설교',
       hint: '말씀 마이크는 또렷하게, 찬양 악기와 성가대는 내리거나 끕니다',
+      enableAudioLightSync: false,
       rules: [
         {
           roles: ['preacher', 'speech', '설교자', '설교'],
@@ -210,6 +214,7 @@ export function defaultStyleDocuments(): StyleDocument[] {
       id: 'prayer',
       name: '기도회',
       hint: '인도와 건반을 중심으로 부드럽게 맞추고, 잔향을 조금 더합니다',
+      enableAudioLightSync: true,
       rules: [
         {
           roles: ['worship_leader', '인도자', '인도', 'host'],
@@ -238,6 +243,7 @@ export function defaultStyleDocuments(): StyleDocument[] {
       id: 'video',
       name: '영상 상영',
       hint: '영상·배경음은 살리고, 무대 마이크는 끕니다',
+      enableAudioLightSync: false,
       rules: [
         {
           roles: ['playback', 'video', 'bgm', '재생', '영상'],
@@ -322,6 +328,7 @@ export class StyleEngine {
       ...structuredClone(source),
       id: sanitizeId(newId),
       name: newName?.trim() || `${source.name} 복사`,
+      enableAudioLightSync: source.enableAudioLightSync,
     };
     return this.save(copy);
   }
@@ -660,12 +667,22 @@ function normalizeDocument(style: StyleDocument): StyleDocument {
   if (!style || typeof style.id !== 'string' || typeof style.name !== 'string') {
     throw new Error('스타일 JSON 모양이 올바르지 않습니다');
   }
+  const id = sanitizeId(style.id);
   return {
-    id: sanitizeId(style.id),
+    id,
     name: style.name.trim() || style.id,
     hint: typeof style.hint === 'string' ? style.hint : '',
+    enableAudioLightSync:
+      typeof style.enableAudioLightSync === 'boolean'
+        ? style.enableAudioLightSync
+        : defaultAudioLightSync(id),
     rules: Array.isArray(style.rules) ? style.rules : [],
   };
+}
+
+/** 찬양팀·기도회만 소리-조명 연동을 켭니다. 설교자 목소리에는 조명이 반응하면 안 됩니다 */
+export function defaultAudioLightSync(styleId: string): boolean {
+  return styleId === 'worship' || styleId === 'prayer';
 }
 
 function sanitizeId(styleId: string): string {

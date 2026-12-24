@@ -2,6 +2,7 @@
   "id": "sermon",
   "name": "설교",
   "hint": "말씀 마이크는 또렷하게, 찬양 악기와 성가대는 내리거나 끕니다",
+  "enableAudioLightSync": false,
   "rules": [
     {
       "roles": ["preacher", "speech", "설교자", "설교"],

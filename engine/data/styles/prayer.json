@@ -2,6 +2,7 @@
   "id": "prayer",
   "name": "기도회",
   "hint": "인도와 건반을 중심으로 부드럽게 맞추고, 잔향을 조금 더합니다",
+  "enableAudioLightSync": true,
   "rules": [
     {
       "roles": ["worship_leader", "인도자", "인도", "host"],

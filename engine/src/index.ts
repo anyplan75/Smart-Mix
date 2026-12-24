@@ -84,6 +84,18 @@ export {
 export { CONFIRM_TTL_MS } from './core/stage1-engine.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
 export { STATIC_HTTP_PORT } from './server/static-host.js';
+export {
+  LightBridge,
+  LIGHT_WS_PORT,
+  LIGHT_OSC_PORT,
+  LIGHT_SEND_LIMIT_PER_SEC,
+} from './server/light-bridge.js';
+export {
+  LightRuleEngine,
+  DEFAULT_LIGHT_RULE_IDS,
+  CHORUS_PRESET_COOLDOWN_MS,
+  CHORUS_PRESET_HOLD_MS,
+} from './audio/light-rule-engine.js';
 export { UiRuntime } from './server/ui-runtime.js';
 export {
   MockAudioDevice,

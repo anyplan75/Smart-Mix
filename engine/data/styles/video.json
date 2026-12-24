@@ -2,6 +2,7 @@
   "id": "video",
   "name": "영상 상영",
   "hint": "영상·배경음은 살리고, 무대 마이크는 끕니다",
+  "enableAudioLightSync": false,
   "rules": [
     {
       "roles": ["playback", "video", "bgm", "재생", "영상"],

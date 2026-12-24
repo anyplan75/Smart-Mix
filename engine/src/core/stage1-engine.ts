@@ -73,6 +73,15 @@ export interface Stage1EngineOptions {
   llmClient?: LlmClient;
   /** 시험처럼 확인 대기 시간을 줄일 때만 넣습니다. 없으면 15초입니다 */
   confirmTtlMs?: number;
+  /** 스타일을 바꿀 때 소리-조명 연동을 켜고 끕니다 */
+  lightSync?: AudioLightSyncControl;
+}
+
+/** 스타일 전환이 조명 연동을 켜고 끌 때 쓰는 약속 */
+export interface AudioLightSyncControl {
+  setEnabled(enabled: boolean): void;
+  isEnabled(): boolean;
+  setKillSwitch?(on: boolean): void;
 }
 
 interface PendingAction {
@@ -112,6 +121,7 @@ export class Stage1Engine {
   private readonly logs: UiLogEntry[] = [];
   private physicalHook: (() => void) | null = null;
   private readonly confirmTtlMs: number;
+  private readonly lightSync: AudioLightSyncControl | null;
 
   constructor(options: Stage1EngineOptions) {
     this.adapter = options.adapter;
@@ -120,6 +130,12 @@ export class Stage1Engine {
     this.llm = options.llmClient ?? new LlmClient();
     this.router = new CommandRouter(this.llm);
     this.confirmTtlMs = options.confirmTtlMs ?? CONFIRM_TTL_MS;
+    this.lightSync = options.lightSync ?? null;
+  }
+
+  /** 소리-조명 연동이 켜져 있는지 봅니다. 연결이 없으면 꺼진 것으로 봅니다 */
+  isAudioLightSyncEnabled(): boolean {
+    return this.lightSync?.isEnabled() ?? false;
   }
 
   /** 확인 대기 목록에 넣고, 유효 시간을 같이 적습니다 */
@@ -557,6 +573,8 @@ export class Stage1Engine {
       this.currentStyleId = styleId;
       this.snapshots.markReady(snapshotId);
       this.rememberSnapshot(cmdId, snapshotId);
+      // 설교·영상으로 바뀌는 순간 연동을 꺼서, 설교자 목소리에 조명이 반응하지 않게 합니다
+      this.lightSync?.setEnabled(card.enableAudioLightSync);
       this.pushLog(`${card.name} 스타일로 바꿨습니다. 움직인 채널 ${applied.changed}개`, 'APPLIED', cmdId);
       await this.getUiState();
       return {
