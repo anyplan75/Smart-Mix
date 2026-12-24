@@ -26,6 +26,9 @@ import {
   type LlmCommand,
 } from '../ai/llm-client.js';
 import { SnapshotStore, UNDO_DEADLINE_MS } from './snapshot.js';
+
+/** 확인이 필요한 명령을 기다리는 시간. 15초가 지나면 적용하지 않습니다 */
+export const CONFIRM_TTL_MS = 15_000;
 import {
   detailEquals,
   type ChannelDetail,
@@ -68,6 +71,8 @@ export interface Stage1EngineOptions {
   stylesDir?: string;
   /** 시험에서는 모의 인공지능을 넣습니다 */
   llmClient?: LlmClient;
+  /** 시험처럼 확인 대기 시간을 줄일 때만 넣습니다. 없으면 15초입니다 */
+  confirmTtlMs?: number;
 }
 
 interface PendingAction {
@@ -80,6 +85,8 @@ interface PendingAction {
   roleQuery?: string;
   deltaDb?: number;
   targetDb?: number;
+  /** 이 시각이 지나면 확인해도 적용하지 않습니다 */
+  expiresAt: number;
 }
 
 export class Stage1Engine {
@@ -104,6 +111,7 @@ export class Stage1Engine {
   private readonly pending = new Map<string, PendingAction>();
   private readonly logs: UiLogEntry[] = [];
   private physicalHook: (() => void) | null = null;
+  private readonly confirmTtlMs: number;
 
   constructor(options: Stage1EngineOptions) {
     this.adapter = options.adapter;
@@ -111,6 +119,12 @@ export class Stage1Engine {
     this.styleRampMs = options.styleRampMs;
     this.llm = options.llmClient ?? new LlmClient();
     this.router = new CommandRouter(this.llm);
+    this.confirmTtlMs = options.confirmTtlMs ?? CONFIRM_TTL_MS;
+  }
+
+  /** 확인 대기 목록에 넣고, 유효 시간을 같이 적습니다 */
+  private rememberPending(action: Omit<PendingAction, 'expiresAt'>): void {
+    this.pending.set(action.cmdId, { ...action, expiresAt: Date.now() + this.confirmTtlMs });
   }
 
   /** 현장 카드에 보여 줄 스타일 목록. JSON 파일에서 읽습니다 */
@@ -371,7 +385,7 @@ export class Stage1Engine {
       return this.result(cmdId, 'FAILED', `없는 채널입니다: ${channelId}`, false);
     }
     if (!options.confirmed && this.liveLock && param === 'mute' && value === true) {
-      this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param, value });
+      this.rememberPending({ cmdId, kind: 'param', channelId, param, value });
       return this.result(cmdId, 'NEED_CONFIRM', '라이브 잠금 중에는 음소거를 바로 실행하지 않습니다', false, true);
     }
     const decision = evaluateChannelCommand(state, {
@@ -396,7 +410,7 @@ export class Stage1Engine {
       !options.confirmed &&
       (decision.action === 'NEED_CONFIRM' || (this.liveLock && decision.action === 'ALLOW' && largeBoost))
     ) {
-      this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param, value });
+      this.rememberPending({ cmdId, kind: 'param', channelId, param, value });
       return this.result(
         cmdId,
         'NEED_CONFIRM',
@@ -531,7 +545,7 @@ export class Stage1Engine {
       return this.result(cmdId, 'FAILED', '연주자용 화면에서는 스타일을 바꿀 수 없습니다', false);
     }
     if (this.liveLock && !confirmed) {
-      this.pending.set(cmdId, { cmdId, kind: 'style', styleId });
+      this.rememberPending({ cmdId, kind: 'style', styleId });
       return this.result(cmdId, 'NEED_CONFIRM', `${card.name} 스타일로 바꾸려면 확인이 필요합니다`, false, true);
     }
     const state = await this.getUiState();
@@ -613,7 +627,7 @@ export class Stage1Engine {
   private async applyRoutedCommands(cmdId: string, commands: OfflineCommand[]): Promise<CommandResultMessage> {
     if (commands.length === 1 && commands[0]?.action === 'MUTE_ALL') {
       const decision = evaluateMuteAll({ source: 'auto', type: 'MUTE_ALL' });
-      this.pending.set(cmdId, { cmdId, kind: 'muteAll' });
+      this.rememberPending({ cmdId, kind: 'muteAll' });
       return this.result(
         cmdId,
         'NEED_CONFIRM',
@@ -677,7 +691,7 @@ export class Stage1Engine {
               value: channel.faderDb + command.deltaDb,
             });
             if (decision.action === 'NEED_CONFIRM') {
-              this.pending.set(cmdId, {
+              this.rememberPending({
                 cmdId,
                 kind: 'boost',
                 channelId,
@@ -688,7 +702,7 @@ export class Stage1Engine {
             }
           }
           if (command.action === 'MUTE' && command.muted && this.liveLock) {
-            this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param: 'mute', value: true });
+            this.rememberPending({ cmdId, kind: 'param', channelId, param: 'mute', value: true });
             return this.result(cmdId, 'NEED_CONFIRM', '라이브 잠금 중에는 음소거를 바로 실행하지 않습니다', false, true);
           }
         }
@@ -814,6 +828,13 @@ export class Stage1Engine {
     if (!pending) {
       return this.result(cmdId, 'FAILED', '확인할 명령이 없습니다', false);
     }
+    if (Date.now() > pending.expiresAt) {
+      this.pending.delete(cmdId);
+      this.markLogConfirmed(cmdId);
+      const expired = this.result(cmdId, 'FAILED', '확인 시간이 15초를 지나 적용하지 않았습니다', false);
+      this.pushLog(expired.summary, 'FAILED', cmdId);
+      return expired;
+    }
     this.pending.delete(cmdId);
     this.markLogConfirmed(cmdId);
     if (pending.kind === 'style' && pending.styleId) {
@@ -918,7 +939,7 @@ export class Stage1Engine {
       return this.result(cmdId, 'FAILED', reason, false);
     }
     if (decision.action === 'NEED_CONFIRM') {
-      this.pending.set(cmdId, {
+      this.rememberPending({
         cmdId,
         kind: 'boost',
         channelId: channel.channelId,

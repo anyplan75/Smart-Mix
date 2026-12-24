@@ -84,6 +84,8 @@ function request(
     cmdId,
     sender: { name: role === 'STAFF' ? '스태프' : '음향감독', role },
     text,
+    // 1단계 시험은 명령 단추로 보낸 것과 같이 받습니다
+    isCommandButton: true,
     timestamp: Date.now(),
   };
 }

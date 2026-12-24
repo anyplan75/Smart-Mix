@@ -253,6 +253,7 @@ export class UiWsServer {
         status: 'ANALYZING',
       };
       this.send(socket, ack);
+      // 화면 [보내기]는 명령 단추입니다. 호출어 없이 같은 command-router로 해석합니다
       const result = await this.engine.handleCommand(message.cmdId, message.text);
       this.send(socket, result);
       await this.broadcastState();

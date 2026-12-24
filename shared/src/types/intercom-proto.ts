@@ -38,6 +38,11 @@ export interface CommandRequestMessage {
   sender: IntercomSender;
   /** 사람이 적은 문장. 예: "설교 마이크 조금 키워" */
   text: string;
+  /**
+   * 화면의 [보내기]처럼 명령 단추로 보낸 경우 true.
+   * true가 아니면 「콘솔아」 또는 「음향」으로 시작해야 명령으로 받습니다.
+   */
+  isCommandButton?: boolean;
   timestamp: number;
 }
 

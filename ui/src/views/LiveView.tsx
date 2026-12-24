@@ -188,7 +188,9 @@ export function LiveView({ view, send }: LiveViewProps) {
 
       <section className="rounded-xl bg-[#181B22] p-4">
         <h2 className="text-lg font-semibold text-red-300">스마트 인터컴</h2>
-        <p className="mt-1 text-sm text-slate-400">엔지니어에게 말하듯 적어 보내세요.</p>
+        <p className="mt-1 text-sm text-slate-400">
+          [보내기]는 명령 단추입니다. 인터컴 대화는 「콘솔아」 또는 「음향」으로 시작해야 명령이 됩니다.
+        </p>
         <div className="mt-3 flex gap-2">
           <input
             value={draft}

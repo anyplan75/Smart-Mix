@@ -17,6 +17,7 @@ pnpm typecheck
 pnpm test
 pnpm run test:stage1
 pnpm run test:stage3
+pnpm run test:stage4
 pnpm run dev
 pnpm run dev:engine
 pnpm run dev:ui

@@ -75,7 +75,13 @@ export {
   DEFAULT_MAX_LIVE_CUT_DB,
 } from './style/feedback.js';
 export type { FeedbackMode, RtaFrame, AppliedFilter } from './style/feedback.js';
-export { IntercomWsServer, INTERCOM_WS_PORT } from './server/intercom-ws.js';
+export {
+  IntercomWsServer,
+  INTERCOM_WS_PORT,
+  INTERCOM_WAKE_WORDS,
+  acceptIntercomCommand,
+} from './server/intercom-ws.js';
+export { CONFIRM_TTL_MS } from './core/stage1-engine.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
 export { UiRuntime } from './server/ui-runtime.js';
 

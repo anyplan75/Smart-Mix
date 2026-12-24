@@ -50,7 +50,7 @@ import {
 } from './ai/llm-client.js';
 import { parseOfflineRule } from './ai/offline-rule.js';
 import { CommandRouter } from './ai/command-router.js';
-import { IntercomWsServer } from './server/intercom-ws.js';
+import { IntercomWsServer, acceptIntercomCommand } from './server/intercom-ws.js';
 import WebSocket from 'ws';
 import type { CommandAckMessage, CommandResultMessage } from '@console-ai-hub/shared';
 
@@ -883,6 +883,7 @@ describe('오프라인 규칙과 자동 전환', () => {
           cmdId: 'route-1',
           sender: { name: '시험', role: 'AUDIO_ENG' },
           text: '인도자 조금 올려',
+          isCommandButton: true,
           timestamp: Date.now(),
         }),
       );
@@ -897,6 +898,53 @@ describe('오프라인 규칙과 자동 전환', () => {
       assert.equal(ack?.status, 'ANALYZING');
       assert.equal(result?.engineUsed, 'OFFLINE_RULE');
       assert.equal(result?.status, 'APPLIED');
+      socket.close();
+    } finally {
+      await server.stop();
+      await engine.stop();
+      await mock.stop();
+    }
+  });
+
+  it('호출어 없는 일반 대화는 명령을 실행하지 않는다', async () => {
+    assert.equal(acceptIntercomCommand('인도자 조금 올려'), null);
+    assert.equal(acceptIntercomCommand('콘솔아 인도자 조금 올려'), '인도자 조금 올려');
+    assert.equal(acceptIntercomCommand('음향, 전체 음소거'), '전체 음소거');
+    assert.equal(acceptIntercomCommand('인도자 조금 올려', true), '인도자 조금 올려');
+
+    const mock = new MockXr16({ port: 11042 });
+    const adapter = new Xr16Adapter({ port: 11042, timeoutMs: 2000 });
+    const engine = new Stage1Engine({
+      adapter,
+      llmClient: new LlmClient({ apiKey: '' }),
+    });
+    const server = new IntercomWsServer({ engine, port: 19102 });
+    await mock.start();
+    try {
+      await engine.start();
+      engine.assignRole('ch01', '인도자');
+      const before = await engine.readFader('ch01');
+      await server.start();
+      const socket = new WebSocket('ws://127.0.0.1:19102');
+      const inbox: unknown[] = [];
+      socket.on('message', (data) => inbox.push(JSON.parse(String(data))));
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => resolve());
+        socket.once('error', reject);
+      });
+      socket.send(
+        JSON.stringify({
+          type: 'COMMAND_REQUEST',
+          cmdId: 'chat-1',
+          sender: { name: '시험', role: 'AUDIO_ENG' },
+          text: '인도자 조금 올려',
+          timestamp: Date.now(),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const after = await engine.readFader('ch01');
+      assert.equal(inbox.length, 0);
+      assert.ok(Math.abs(after - before) < 0.3);
       socket.close();
     } finally {
       await server.stop();

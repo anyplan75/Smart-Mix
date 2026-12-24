@@ -16,7 +16,8 @@
     "typecheck": "pnpm --filter @console-ai-hub/shared typecheck && pnpm --filter @console-ai-hub/engine typecheck && pnpm --filter @console-ai-hub/ui typecheck",
     "test": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine test",
     "test:stage1": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine test:stage1",
-    "test:stage3": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine test:stage3"
+    "test:stage3": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine test:stage3",
+    "test:stage4": "pnpm --filter @console-ai-hub/shared build && pnpm --filter @console-ai-hub/engine test:stage4"
   },
   "devDependencies": {
     "typescript": "~5.9.3"
