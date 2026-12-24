@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         status.alignment = .center
         status.textColor = .white
         status.font = .systemFont(ofSize: 16)
+        status.maximumNumberOfLines = 8
+        status.lineBreakMode = .byWordWrapping
         status.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(status)
         NSLayoutConstraint.activate([
@@ -113,7 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.fieldURL = EngineHost.fieldURL
                 self.showWeb()
             case .failure(let error):
-                self.status.stringValue = error.localizedDescription
+                let path = self.engine.lastRecordPath
+                if path.isEmpty {
+                    self.status.stringValue = error.localizedDescription
+                } else {
+                    self.status.stringValue = error.localizedDescription + "\n기록 파일: " + path
+                }
             }
         }
     }

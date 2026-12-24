@@ -8,8 +8,10 @@ import Foundation
 
 final class EngineHost {
     static let fieldURL = URL(string: "http://127.0.0.1:8080/")!
+    static let userRecordName = "마지막-엔진기록.txt"
     private var process: Process?
     private(set) var startedByApp = false
+    private(set) var lastRecordPath = ""
 
     func ensureRunning(completion: @escaping (Result<Void, Error>) -> Void) {
         probe(url: Self.fieldURL) { [weak self] alive in
@@ -21,6 +23,7 @@ final class EngineHost {
             do {
                 try self.startEngine()
             } catch {
+                self.writeStartRecord(result: "시작 실패", process: nil, extra: error.localizedDescription)
                 completion(.failure(error))
                 return
             }
@@ -57,14 +60,24 @@ final class EngineHost {
     private func waitUntilReady(url: URL, attempt: Int, completion: @escaping (Result<Void, Error>) -> Void) {
         probe(url: url) { [weak self] alive in
             if alive {
+                // 엔진이 기록을 파일에 남길 시간을 준 뒤 마지막 기록을 다시 씁니다.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    self?.writeStartRecord(result: "켜짐", process: self?.process)
+                }
+                self?.writeStartRecord(result: "켜짐", process: self?.process)
                 completion(.success(()))
                 return
             }
             if let process = self?.process, !process.isRunning {
+                self?.writeStartRecord(result: "바로 꺼짐", process: process)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    self?.writeStartRecord(result: "바로 꺼짐", process: process)
+                }
                 completion(.failure(EngineHostError.engineExited))
                 return
             }
             if attempt >= 40 {
+                self?.writeStartRecord(result: "제시간에 켜지지 않음", process: self?.process)
                 completion(.failure(EngineHostError.timeout))
                 return
             }
@@ -110,6 +123,7 @@ final class EngineHost {
         try process.run()
         self.process = process
         startedByApp = true
+        writeStartRecord(result: "시작함", process: process)
     }
 
     private func bundledNode() throws -> URL {
@@ -131,6 +145,65 @@ final class EngineHost {
         let data = base.appendingPathComponent("SmartMix", isDirectory: true)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         return data
+    }
+
+    /// 아이맥에서 사용자가 찾아 보낼 수 있게, 마지막 시작 결과를 한 파일에 남깁니다.
+    private func writeStartRecord(result: String, process: Process?, extra: String = "") {
+        do {
+            let data = try dataDirectory()
+            let logs = data.appendingPathComponent("logs", isDirectory: true)
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+            let record = logs.appendingPathComponent(Self.userRecordName)
+            lastRecordPath = record.path
+            var lines: [String] = []
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "ko_KR")
+            formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'KST'"
+            let stamp = formatter.string(from: Date())
+            lines.append("시각: \(stamp)")
+            lines.append("결과: \(result)")
+            lines.append("빌드: \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "모름")")
+            lines.append("맥 종류: \(machineKind())")
+            lines.append("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
+            if let process {
+                lines.append("엔진 프로세스: \(process.isRunning ? "켜져 있음" : "꺼짐")")
+                if !process.isRunning {
+                    lines.append("종료 코드: \(process.terminationStatus)")
+                    lines.append("종료 이유: \(process.terminationReason == .uncaughtSignal ? "신호" : "스스로 종료")")
+                }
+            }
+            if !extra.isEmpty {
+                lines.append("설명: \(extra)")
+            }
+            lines.append("기록 위치: \(record.path)")
+            lines.append("")
+            lines.append("엔진 기록 끝부분:")
+            lines.append(tail(of: logs.appendingPathComponent("app-engine.log"), limit: 3500))
+            try lines.joined(separator: "\n").write(to: record, atomically: true, encoding: .utf8)
+        } catch {
+            // 기록을 못 남겨도 앱 안내는 계속합니다
+        }
+    }
+
+    private func machineKind() -> String {
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafePointer(to: &system.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        return machine.isEmpty ? "모름" : machine
+    }
+
+    private func tail(of url: URL, limit: Int) -> String {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            return FileManager.default.fileExists(atPath: url.path)
+                ? "(엔진 기록이 비어 있습니다)"
+                : "(엔진 기록이 아직 없습니다)"
+        }
+        let slice = data.suffix(limit)
+        let text = String(decoding: slice, as: UTF8.self)
+        return text.isEmpty ? "(엔진 기록을 읽지 못했습니다)" : text
     }
 }
 
