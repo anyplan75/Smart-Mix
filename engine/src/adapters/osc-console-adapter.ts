@@ -23,6 +23,7 @@ import {
   type ChannelParamValue,
   type PhysicalChangeCallback,
   type PhysicalChangeEvent,
+  paramValuesMatch,
   verifyReadBack,
 } from './base-adapter.js';
 
@@ -58,7 +59,7 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   private xremoteTimer: ReturnType<typeof setInterval> | null = null;
   private physicalListeners: PhysicalChangeCallback[] = [];
   private waiters: Waiter[] = [];
-  private lastLocalWrite = new Map<string, number>();
+  private lastLocalWrite = new Map<string, { at: number; value: ChannelParamValue }>();
   private connected = false;
 
   constructor(options: OscAdapterOptions) {
@@ -125,7 +126,7 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     this.ensureConnected();
     const address = this.addressFor(ch, param);
     const oscValue = this.toOscValue(param, value);
-    this.markLocalWrite(ch, param);
+    this.markLocalWrite(ch, param, value);
     const echo = this.waitForArmedMessage(address);
     echo.arm();
     await this.send(address, oscValue);
@@ -143,6 +144,16 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
 
   onPhysicalChange(callback: PhysicalChangeCallback): void {
     this.physicalListeners.push(callback);
+  }
+
+  /** 역할 표찰은 콘솔이 아니라 엔진이 기억합니다 */
+  setChannelRole(channelId: string, role: string): void {
+    this.requireChannel(channelId).role = role;
+  }
+
+  /** 물리 조작 우선권 만료 시각을 엔진이 적어 둡니다 */
+  setManualOverrideUntil(channelId: string, until: number | null): void {
+    this.requireChannel(channelId).manualOverrideUntil = until;
   }
 
   /** 마스터 음소거. 안전장치가 NEED_CONFIRM을 줄 때 씁니다 */
@@ -236,13 +247,14 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     }
   }
 
-  private markLocalWrite(ch: string, param: ChannelParam): void {
-    this.lastLocalWrite.set(`${ch}:${param}`, Date.now());
+  private markLocalWrite(ch: string, param: ChannelParam, value: ChannelParamValue): void {
+    this.lastLocalWrite.set(`${ch}:${param}`, { at: Date.now(), value });
   }
 
-  private wasRecentLocalWrite(ch: string, param: ChannelParam): boolean {
-    const at = this.lastLocalWrite.get(`${ch}:${param}`);
-    return at !== undefined && Date.now() - at < LOCAL_WRITE_GRACE_MS;
+  private wasRecentLocalWrite(ch: string, param: ChannelParam, value: ChannelParamValue): boolean {
+    const last = this.lastLocalWrite.get(`${ch}:${param}`);
+    if (!last || Date.now() - last.at >= LOCAL_WRITE_GRACE_MS) return false;
+    return paramValuesMatch(last.value, value);
   }
 
   private async send(address: string, ...args: unknown[]): Promise<void> {
@@ -307,7 +319,7 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     const value = this.fromOscValue(param, unwrapOscArg(args[0]));
     this.applyLocal(channelId, param, value);
     if (!notifyPhysical) return;
-    if (this.wasRecentLocalWrite(channelId, param)) return;
+    if (this.wasRecentLocalWrite(channelId, param, value)) return;
     const event: PhysicalChangeEvent = {
       channelId,
       param,

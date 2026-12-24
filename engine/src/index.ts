@@ -41,6 +41,9 @@ export { rampChannelFader, DEFAULT_RAMP_MS } from './core/ramper.js';
 export { MockXr16 } from './simulator/mock-xr16.js';
 export { MockUi24r, MOCK_UI24R_PORT } from './simulator/mock-ui24r.js';
 export { createDefaultConsoleState } from './core/default-state.js';
+export { parseStage1Command } from './core/command-parser.js';
+export { Stage1Engine } from './core/stage1-engine.js';
+export { IntercomWsServer, INTERCOM_WS_PORT } from './server/intercom-ws.js';
 
 /** 엔진이 들고 있을 최소 상태 */
 export interface EngineSkeletonState {

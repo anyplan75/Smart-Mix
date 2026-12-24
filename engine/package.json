@@ -3,14 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "콘솔 연결기, 가상 콘솔, 안전장치",
+  "description": "콘솔 연결기, 가상 콘솔, 안전장치, 인터컴 서버",
   "license": "UNLICENSED",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/engine.test.js"
+    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/engine.test.js",
+    "test:stage1": "tsc -p tsconfig.json && node dist/test-stage1.js"
   },
   "dependencies": {
     "@console-ai-hub/shared": "workspace:*",
