@@ -60,7 +60,12 @@ export function App() {
         {tab === 'expert' ? <DetailView view={view} send={send} /> : null}
         {tab === 'setup' ? <SetupView view={view} send={send} /> : null}
         {view.lastSummary ? (
-          <p className="text-sm text-slate-400">최근 결과: {view.lastSummary}</p>
+          <p className="text-sm text-slate-400" data-testid="command-source">
+            최근 결과: {view.lastSummary}
+            {view.lastEngineUsed
+              ? ` · 처리 엔진: ${view.lastEngineUsed === 'CLOUD_AI' ? '외부 인공지능' : '오프라인 규칙'} (${view.lastEngineUsed})`
+              : ''}
+          </p>
         ) : null}
       </main>
     </div>

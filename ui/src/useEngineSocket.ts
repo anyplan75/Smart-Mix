@@ -34,6 +34,7 @@ export interface EngineViewState {
   logs: UiLogEntry[];
   meters: Record<string, number>;
   lastSummary: string;
+  lastEngineUsed: 'CLOUD_AI' | 'OFFLINE_RULE' | '';
   afs2Enabled: boolean;
   feedbackMode: 0 | 1 | 2;
   feedbackPath: 'afs2' | 'eq-notch';
@@ -55,6 +56,7 @@ const emptyState: EngineViewState = {
   logs: [],
   meters: {},
   lastSummary: '',
+  lastEngineUsed: '',
   afs2Enabled: false,
   feedbackMode: 0,
   feedbackPath: 'eq-notch',
@@ -133,7 +135,11 @@ export function useEngineSocket(): {
           return;
         }
         if (message.type === 'COMMAND_RESULT') {
-          setView((prev) => ({ ...prev, lastSummary: message.summary }));
+          setView((prev) => ({
+            ...prev,
+            lastSummary: message.summary,
+            lastEngineUsed: message.engineUsed ?? prev.lastEngineUsed,
+          }));
           return;
         }
         if (message.type === 'COMMAND_ACK') {

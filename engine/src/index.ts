@@ -52,6 +52,10 @@ export {
   resolveTargetChannels,
 } from './ai/llm-client.js';
 export type { LlmCommand, LlmAnalyzeResult, ConsoleContextInput } from './ai/llm-client.js';
+export { parseOfflineRule } from './ai/offline-rule.js';
+export type { OfflineCommand, OfflineParseResult } from './ai/offline-rule.js';
+export { CommandRouter } from './ai/command-router.js';
+export type { EngineUsed, RoutedCommandResult } from './ai/command-router.js';
 export { Stage1Engine } from './core/stage1-engine.js';
 export {
   StyleEngine,

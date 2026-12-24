@@ -28,6 +28,7 @@ export type {
   CommandAckStatus,
   CommandAckMessage,
   CommandResultStatus,
+  CommandEngineUsed,
   CommandResultMessage,
   CommandConfirmMessage,
   CommandUndoMessage,

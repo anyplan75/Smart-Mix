@@ -48,6 +48,11 @@ import {
   buildConsoleContext,
   parseLlmCommands,
 } from './ai/llm-client.js';
+import { parseOfflineRule } from './ai/offline-rule.js';
+import { CommandRouter } from './ai/command-router.js';
+import { IntercomWsServer } from './server/intercom-ws.js';
+import WebSocket from 'ws';
+import type { CommandAckMessage, CommandResultMessage } from '@console-ai-hub/shared';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -745,6 +750,159 @@ describe('자연어 분석기', () => {
       state: contextState(),
     });
     assert.equal(result.ok, true);
+  });
+});
+
+describe('오프라인 규칙과 자동 전환', () => {
+  const phrases = [
+    '인도자 조금 올려',
+    '인도자 음소거',
+    '찬양팀 스타일로 바꿔',
+    '되울림 보호 켜',
+    '방금 거 취소',
+  ];
+
+  it('다섯 가지 오프라인 명령을 0.01초 안에 알아듣는다', () => {
+    const started = Date.now();
+    const parsed = phrases.map((text) => parseOfflineRule(text));
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed <= 10, `오프라인 해석이 ${elapsed}ms 걸렸습니다`);
+    assert.equal(parsed[0]?.ok, true);
+    assert.equal(parsed[1]?.ok, true);
+    assert.equal(parsed[2]?.ok, true);
+    assert.equal(parsed[3]?.ok, true);
+    assert.equal(parsed[4]?.ok, true);
+    if (parsed[0]?.ok && parsed[0].commands[0]?.action === 'FADER_DELTA') {
+      assert.equal(parsed[0].commands[0].deltaDb, 1.5);
+    }
+    if (parsed[1]?.ok) assert.equal(parsed[1].commands[0]?.action, 'MUTE');
+    if (parsed[2]?.ok && parsed[2].commands[0]?.action === 'APPLY_STYLE') {
+      assert.equal(parsed[2].commands[0].styleId, 'worship');
+    }
+    if (parsed[3]?.ok && parsed[3].commands[0]?.action === 'FEEDBACK_MODE') {
+      assert.equal(parsed[3].commands[0].mode, 2);
+    }
+    if (parsed[4]?.ok) assert.equal(parsed[4].commands[0]?.action, 'UNDO');
+  });
+
+  it('많이와 큰 숫자는 안전 범위로 자른다', () => {
+    const many = parseOfflineRule('인도자 많이 내려');
+    const huge = parseOfflineRule('인도자 9데시벨 올려');
+    assert.equal(many.ok, true);
+    assert.equal(huge.ok, true);
+    if (many.ok && many.commands[0]?.action === 'FADER_DELTA') assert.equal(many.commands[0].deltaDb, -4.5);
+    if (huge.ok && huge.commands[0]?.action === 'FADER_DELTA') assert.equal(huge.commands[0].deltaDb, 5.5);
+  });
+
+  it('클라우드가 성공하면 CLOUD_AI를 고른다', async () => {
+    const llm = new LlmClient({
+      apiKey: 'test-key',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: JSON.stringify([{ action: 'FADER_DELTA', targetRole: 'worship_leader', deltaDb: 1.5 }]) }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+    const router = new CommandRouter(llm);
+    const state = createDefaultConsoleState('XR16');
+    const routed = await router.route('인도자 조금 올려', {
+      kind: 'XR16',
+      currentStyleId: 'worship',
+      state,
+    });
+    assert.equal(routed.ok, true);
+    if (routed.ok) assert.equal(routed.engineUsed, 'CLOUD_AI');
+  });
+
+  it('키 없음·오류·시간 초과면 오프라인 규칙으로 넘어간다', async () => {
+    const state = createDefaultConsoleState('XR16');
+    const context = { kind: 'XR16', currentStyleId: 'default', state };
+
+    const noKey = await new CommandRouter(new LlmClient({ apiKey: '' })).route('인도자 조금 올려', context);
+    assert.equal(noKey.ok, true);
+    if (noKey.ok) assert.equal(noKey.engineUsed, 'OFFLINE_RULE');
+
+    const httpError = await new CommandRouter(
+      new LlmClient({
+        apiKey: 'test-key',
+        fetchImpl: async () => new Response('nope', { status: 500 }),
+      }),
+    ).route('인도자 조금 올려', context);
+    assert.equal(httpError.ok, true);
+    if (httpError.ok) assert.equal(httpError.engineUsed, 'OFFLINE_RULE');
+
+    const timeout = await new CommandRouter(
+      new LlmClient({
+        apiKey: 'test-key',
+        timeoutMs: 40,
+        fetchImpl: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            });
+          }),
+      }),
+    ).route('인도자 조금 올려', context);
+    assert.equal(timeout.ok, true);
+    if (timeout.ok) assert.equal(timeout.engineUsed, 'OFFLINE_RULE');
+  });
+
+  it('인터컴 응답에 처리 엔진이 들어간다', async () => {
+    const mock = new MockXr16({ port: 11041 });
+    const adapter = new Xr16Adapter({ port: 11041, timeoutMs: 2000 });
+    const engine = new Stage1Engine({
+      adapter,
+      llmClient: new LlmClient({ apiKey: '' }),
+    });
+    const server = new IntercomWsServer({ engine, port: 19101 });
+    await mock.start();
+    try {
+      await engine.start();
+      engine.assignRole('ch01', '인도자');
+      await server.start();
+      const socket = new WebSocket('ws://127.0.0.1:19101');
+      const inbox: unknown[] = [];
+      socket.on('message', (data) => inbox.push(JSON.parse(String(data))));
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => resolve());
+        socket.once('error', reject);
+      });
+      socket.send(
+        JSON.stringify({
+          type: 'COMMAND_REQUEST',
+          cmdId: 'route-1',
+          sender: { name: '시험', role: 'AUDIO_ENG' },
+          text: '인도자 조금 올려',
+          timestamp: Date.now(),
+        }),
+      );
+      const started = Date.now();
+      while (Date.now() - started < 2000 && !inbox.some((item) => (item as CommandResultMessage).type === 'COMMAND_RESULT')) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const ack = inbox.find((item) => (item as CommandAckMessage).type === 'COMMAND_ACK') as CommandAckMessage | undefined;
+      const result = inbox.find((item) => (item as CommandResultMessage).type === 'COMMAND_RESULT') as
+        | CommandResultMessage
+        | undefined;
+      assert.equal(ack?.status, 'ANALYZING');
+      assert.equal(result?.engineUsed, 'OFFLINE_RULE');
+      assert.equal(result?.status, 'APPLIED');
+      socket.close();
+    } finally {
+      await server.stop();
+      await engine.stop();
+      await mock.stop();
+    }
   });
 });
 

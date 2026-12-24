@@ -53,6 +53,9 @@ export interface CommandAckMessage {
 /** 분석·적용이 끝난 뒤의 최종 결과 */
 export type CommandResultStatus = 'APPLIED' | 'NEED_CONFIRM' | 'FAILED';
 
+/** 명령을 해석한 쪽. 외부 인공지능 또는 오프라인 규칙 */
+export type CommandEngineUsed = 'CLOUD_AI' | 'OFFLINE_RULE';
+
 export interface CommandResultMessage {
   type: 'COMMAND_RESULT';
   cmdId: string;
@@ -63,6 +66,8 @@ export interface CommandResultMessage {
   summary: string;
   /** 콘솔에서 실제로 값이 바뀐 것을 확인했는지 */
   verifiedByConsole: boolean;
+  /** 어떤 해석기가 이 명령을 처리했는지 */
+  engineUsed?: CommandEngineUsed;
 }
 
 /**

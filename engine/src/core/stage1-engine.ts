@@ -7,10 +7,12 @@
  * 가상 콘솔에 적용하고 다시 읽어 확인합니다.
  */
 
-import type { CommandResultMessage, ConsoleState } from '@console-ai-hub/shared';
+import type { CommandEngineUsed, CommandResultMessage, ConsoleState } from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter, ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import { OscConsoleAdapter } from '../adapters/osc-console-adapter.js';
-import { parseStage1Command, roleMatches } from './command-parser.js';
+import { roleMatches } from './command-parser.js';
+import { CommandRouter } from '../ai/command-router.js';
+import type { OfflineCommand } from '../ai/offline-rule.js';
 import { nearlyEqual } from './units.js';
 import {
   evaluateChannelCommand,
@@ -86,6 +88,7 @@ export class Stage1Engine {
   private readonly styles: StyleEngine;
   private readonly styleRampMs: number | undefined;
   private readonly llm: LlmClient;
+  private readonly router: CommandRouter;
   private feedback: FeedbackEngine | null = null;
   private feedbackBusy = false;
   private lastAppliedCmdId: string | null = null;
@@ -107,6 +110,7 @@ export class Stage1Engine {
     this.styles = new StyleEngine(options.stylesDir);
     this.styleRampMs = options.styleRampMs;
     this.llm = options.llmClient ?? new LlmClient();
+    this.router = new CommandRouter(this.llm);
   }
 
   /** 현장 카드에 보여 줄 스타일 목록. JSON 파일에서 읽습니다 */
@@ -586,8 +590,28 @@ export class Stage1Engine {
 
   async handleCommand(cmdId: string, text: string): Promise<CommandResultMessage> {
     this.pushLog(`명령 접수: ${text}`, 'ANALYZING', cmdId);
-    const parsed = parseStage1Command(text);
-    if (parsed.kind === 'MUTE_ALL') {
+    const state = this.state ?? (await this.refreshState());
+    const routed = await this.router.route(text, {
+      kind: state.kind,
+      currentStyleId: this.currentStyleId,
+      state,
+    });
+    if (!routed.ok) {
+      const failed = this.withEngine(this.result(cmdId, 'FAILED', routed.message, false), routed.engineUsed);
+      this.pushLog(failed.summary, 'FAILED', cmdId);
+      return failed;
+    }
+    const applied = await this.applyRoutedCommands(cmdId, routed.commands);
+    const stamped = this.withEngine(applied, routed.engineUsed);
+    if (stamped.status !== 'NEED_CONFIRM') {
+      this.pushLog(stamped.summary, stamped.status, cmdId);
+    }
+    return stamped;
+  }
+
+  /** 해석 결과를 기존 안전장치 경로로 넘깁니다 */
+  private async applyRoutedCommands(cmdId: string, commands: OfflineCommand[]): Promise<CommandResultMessage> {
+    if (commands.length === 1 && commands[0]?.action === 'MUTE_ALL') {
       const decision = evaluateMuteAll({ source: 'auto', type: 'MUTE_ALL' });
       this.pending.set(cmdId, { cmdId, kind: 'muteAll' });
       return this.result(
@@ -598,42 +622,33 @@ export class Stage1Engine {
         true,
       );
     }
-    if (parsed.kind === 'UNDO') {
-      const result = await this.undoLast(cmdId);
-      this.pushLog(result.summary, result.status, cmdId);
-      return result;
+    if (commands.length === 1 && commands[0]?.action === 'UNDO_FILTER') {
+      return this.undoLastFeedbackFilterForCommand(cmdId);
     }
-    if (parsed.kind === 'BOOST_ROLE') {
-      const result = await this.boostRole(cmdId, parsed.roleQuery, parsed.deltaDb);
-      if (result.status !== 'NEED_CONFIRM') {
-        this.pushLog(result.summary, result.status, cmdId);
-      }
-      return result;
+    const llmCommands = commands.filter((command): command is LlmCommand => {
+      return command.action !== 'MUTE_ALL' && command.action !== 'UNDO_FILTER';
+    });
+    if (llmCommands.length !== commands.length) {
+      return this.result(cmdId, 'FAILED', '한꺼번에 처리할 수 없는 명령이 섞여 있습니다', false);
     }
-    return this.handleNaturalLanguage(cmdId, text);
+    return this.applyLlmCommands(cmdId, llmCommands);
   }
 
-  /**
-   * 짧은 규칙으로 못 알아들은 문장을 인공지능에게 맡깁니다.
-   * 실패하면 콘솔 값을 바꾸지 않습니다.
-   */
-  private async handleNaturalLanguage(cmdId: string, text: string): Promise<CommandResultMessage> {
-    const state = this.state ?? (await this.refreshState());
-    const analyzed = await this.llm.analyze(text, {
-      kind: state.kind,
-      currentStyleId: this.currentStyleId,
-      state,
-    });
-    if (!analyzed.ok) {
-      const failed = this.result(cmdId, 'FAILED', analyzed.message, false);
-      this.pushLog(failed.summary, 'FAILED', cmdId);
-      return failed;
+  private async undoLastFeedbackFilterForCommand(cmdId: string): Promise<CommandResultMessage> {
+    const undone = await this.requireFeedback().undoLastFilter();
+    if (!undone) {
+      return this.result(cmdId, 'FAILED', '취소할 필터가 없습니다', false);
     }
-    const applied = await this.applyLlmCommands(cmdId, analyzed.commands);
-    if (applied.status !== 'NEED_CONFIRM') {
-      this.pushLog(applied.summary, applied.status, cmdId);
-    }
-    return applied;
+    return this.result(cmdId, 'APPLIED', `방금 잡은 ${Math.round(undone.freqHz)}Hz 필터를 취소했습니다`, true);
+  }
+
+  private withEngine(result: CommandResultMessage, engineUsed: CommandEngineUsed): CommandResultMessage {
+    const label = engineUsed === 'CLOUD_AI' ? '외부 인공지능' : '오프라인 규칙';
+    return {
+      ...result,
+      engineUsed,
+      summary: `${result.summary} · 처리: ${label} (${engineUsed})`,
+    };
   }
 
   /** 검증된 인공지능 명령을 안전장치를 거쳐 적용합니다 */
@@ -693,7 +708,7 @@ export class Stage1Engine {
           return this.undoLast(cmdId);
         }
         if (command.action === 'APPLY_STYLE') {
-          return this.applyStyle(command.styleId, true);
+          return this.applyStyle(command.styleId, !this.liveLock);
         }
         if (command.action === 'FEEDBACK_MODE') {
           const modeResult = this.setFeedbackMode(command.mode);
