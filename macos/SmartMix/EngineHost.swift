@@ -15,7 +15,7 @@ final class EngineHost {
     private(set) var startedByApp = false
 
     func ensureRunning(completion: @escaping (Result<Void, Error>) -> Void) {
-        probeUntilAlive(attempt: 0, attempts: 4) { [weak self] alive in
+        probeUntilAlive(url: Self.fieldURL, attempt: 0, attempts: 4) { [weak self] alive in
             guard let self else { return }
             if alive {
                 completion(.success(()))
@@ -27,8 +27,13 @@ final class EngineHost {
                 completion(.failure(error))
                 return
             }
-            self.waitUntilReady(attempt: 0, completion: completion)
+            self.waitUntilReady(url: Self.fieldURL, attempt: 0, completion: completion)
         }
+    }
+
+    // 엔진이 없는 맥은 다른 맥의 현장 화면 주소만 확인합니다.
+    func probeField(url: URL, completion: @escaping (Bool) -> Void) {
+        probe(url: url, completion: completion)
     }
 
     // 샌드박스가 기본 경로를 막아도, 사용자가 고른 폴더로 엔진을 켤 수 있게 합니다.
@@ -57,20 +62,20 @@ final class EngineHost {
         stopAccessingRoot()
     }
 
-    private func probeUntilAlive(attempt: Int, attempts: Int, completion: @escaping (Bool) -> Void) {
-        probe { [weak self] alive in
+    private func probeUntilAlive(url: URL, attempt: Int, attempts: Int, completion: @escaping (Bool) -> Void) {
+        probe(url: url) { [weak self] alive in
             if alive || attempt + 1 >= attempts {
                 completion(alive)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                self?.probeUntilAlive(attempt: attempt + 1, attempts: attempts, completion: completion)
+                self?.probeUntilAlive(url: url, attempt: attempt + 1, attempts: attempts, completion: completion)
             }
         }
     }
 
-    private func probe(completion: @escaping (Bool) -> Void) {
-        var request = URLRequest(url: Self.fieldURL)
+    private func probe(url: URL, completion: @escaping (Bool) -> Void) {
+        var request = URLRequest(url: url)
         request.timeoutInterval = 1.5
         URLSession.shared.dataTask(with: request) { _, response, _ in
             let ok = (response as? HTTPURLResponse).map { (200..<500).contains($0.statusCode) } ?? false
@@ -78,8 +83,8 @@ final class EngineHost {
         }.resume()
     }
 
-    private func waitUntilReady(attempt: Int, completion: @escaping (Result<Void, Error>) -> Void) {
-        probe { [weak self] alive in
+    private func waitUntilReady(url: URL, attempt: Int, completion: @escaping (Result<Void, Error>) -> Void) {
+        probe(url: url) { [weak self] alive in
             if alive {
                 completion(.success(()))
                 return
@@ -89,7 +94,7 @@ final class EngineHost {
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self?.waitUntilReady(attempt: attempt + 1, completion: completion)
+                self?.waitUntilReady(url: url, attempt: attempt + 1, completion: completion)
             }
         }
     }
@@ -260,7 +265,7 @@ enum EngineHostError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingProject:
-            return "Smart-Mix 프로젝트 폴더를 찾지 못했습니다. 이 맥의 Dev/Smart-Mix를 고르거나, 엔진을 먼저 준비하세요."
+            return "이 맥에는 현장 엔진이 없습니다. 엔진이 켜진 맥의 주소를 넣거나, Dev/Smart-Mix 폴더를 고르세요."
         case .unreadableProject:
             return "Smart-Mix 폴더는 있지만 앱이 읽지 못했습니다. 아래 단추로 이 맥의 Dev/Smart-Mix를 고르세요."
         case .missingBuild:
