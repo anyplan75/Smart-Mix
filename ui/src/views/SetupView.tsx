@@ -74,6 +74,7 @@ export function SetupView({ view, send }: SetupViewProps) {
             <select
               value={target}
               disabled={performer}
+              data-testid="setup-target"
               onChange={(event) => setTarget(event.target.value)}
               className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
             >
@@ -98,6 +99,7 @@ export function SetupView({ view, send }: SetupViewProps) {
           <button
             type="button"
             disabled={performer}
+            data-testid="setup-connect"
             onClick={() => send({ type: 'UI_CONNECT', target, host })}
             className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
           >

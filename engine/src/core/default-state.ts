@@ -7,12 +7,14 @@
  */
 
 import type {
+  ChannelSendState,
   ChannelState,
   CompressorState,
   ConsoleCapabilities,
   ConsoleKind,
   ConsoleState,
   EqBandState,
+  GateState,
 } from '@console-ai-hub/shared';
 import { formatChannelId } from './units.js';
 
@@ -31,10 +33,11 @@ export function capabilitiesFor(kind: ConsoleKind): ConsoleCapabilities {
 }
 
 function defaultEq(bandCount: number): EqBandState[] {
+  const centers = [80, 250, 1000, 4000, 8000, 12000];
   const bands: EqBandState[] = [];
   for (let i = 0; i < bandCount; i += 1) {
     bands.push({
-      frequencyHz: 100 * (i + 1),
+      frequencyHz: centers[i] ?? 100 * (i + 1),
       gainDb: 0,
       q: 1,
       enabled: true,
@@ -54,7 +57,27 @@ function defaultCompressor(): CompressorState {
   };
 }
 
-export function createDefaultChannel(channelNumber: number, eqBandCount: number): ChannelState {
+function defaultGate(): GateState {
+  return {
+    enabled: false,
+    thresholdDb: -40,
+    rangeDb: 20,
+  };
+}
+
+function defaultSends(busCount: number): ChannelSendState[] {
+  const sends: ChannelSendState[] = [];
+  for (let i = 0; i < busCount; i += 1) {
+    sends.push({ busIndex: i, levelDb: -90, muted: false });
+  }
+  return sends;
+}
+
+export function createDefaultChannel(
+  channelNumber: number,
+  eqBandCount: number,
+  busCount = 0,
+): ChannelState {
   return {
     channelId: formatChannelId(channelNumber),
     name: `Ch ${channelNumber}`,
@@ -67,7 +90,8 @@ export function createDefaultChannel(channelNumber: number, eqBandCount: number)
     hpfHz: 80,
     eq: defaultEq(eqBandCount),
     compressor: defaultCompressor(),
-    sends: [],
+    gate: defaultGate(),
+    sends: defaultSends(busCount),
   };
 }
 
@@ -75,7 +99,7 @@ export function createDefaultConsoleState(kind: ConsoleKind): ConsoleState {
   const capabilities = capabilitiesFor(kind);
   const channels: Record<string, ChannelState> = {};
   for (let i = 1; i <= capabilities.channelCount; i += 1) {
-    const channel = createDefaultChannel(i, capabilities.eqBandCount);
+    const channel = createDefaultChannel(i, capabilities.eqBandCount, capabilities.busCount);
     channels[channel.channelId] = channel;
   }
   return {

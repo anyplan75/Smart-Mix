@@ -10,6 +10,13 @@ import { Server } from 'node-osc';
 import type { ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
 import {
+  parseOscDetailAddress,
+  readDetail,
+  writeDetail,
+  type ChannelDetail,
+  type DetailValue,
+} from '../core/channel-detail.js';
+import {
   dbToX32Fader,
   formatOscChannel,
   sleep,
@@ -132,6 +139,16 @@ export class MockOscMixer {
     if (address === '/main/st/mix/on') {
       return this.state.master.mute ? 0 : 1;
     }
+    const detail = parseOscDetailAddress(address);
+    if (detail) {
+      const channel = this.state.channels[detail.channelId];
+      if (!channel) return undefined;
+      try {
+        return this.toOscDetail(detail.detail, readDetail(channel, detail.detail));
+      } catch {
+        return undefined;
+      }
+    }
     const parsed = this.parseAddress(address);
     if (!parsed) return undefined;
     const channel = this.requireChannel(parsed.channelId);
@@ -152,6 +169,17 @@ export class MockOscMixer {
   private writeAddress(address: string, raw: unknown): void {
     if (address === '/main/st/mix/on') {
       this.state.master.mute = Number(raw) === 0;
+      return;
+    }
+    const detail = parseOscDetailAddress(address);
+    if (detail) {
+      const channel = this.state.channels[detail.channelId];
+      if (!channel) return;
+      try {
+        writeDetail(channel, detail.detail, this.fromOscDetail(detail.detail, unwrapOsc(raw)));
+      } catch {
+        // 없는 밴드·센드는 무시합니다
+      }
       return;
     }
     const parsed = this.parseAddress(address);
@@ -197,6 +225,18 @@ export class MockOscMixer {
       return { channelId: `ch${String(n).padStart(2, '0')}`, param: 'gain' };
     }
     return null;
+  }
+
+  private toOscDetail(detail: ChannelDetail, value: DetailValue): unknown {
+    if (detail.field === 'enabled') return Boolean(value) ? 1 : 0;
+    if (detail.field === 'muted') return Boolean(value) ? 0 : 1;
+    return Number(value);
+  }
+
+  private fromOscDetail(detail: ChannelDetail, raw: unknown): DetailValue {
+    if (detail.field === 'enabled') return Number(raw) === 1;
+    if (detail.field === 'muted') return Number(raw) === 0;
+    return Number(raw);
   }
 
   private async reply(

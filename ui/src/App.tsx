@@ -7,8 +7,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { StatusBar, type ScreenTab } from './StatusBar.js';
-import { ExpertScreen } from './screens.js';
 import { useEngineSocket } from './useEngineSocket.js';
+import { DetailView } from './views/DetailView.js';
 import { LiveView } from './views/LiveView.js';
 import { SetupView } from './views/SetupView.js';
 
@@ -57,7 +57,7 @@ export function App() {
       />
       <main className="mx-auto flex max-w-7xl flex-col gap-4 p-4">
         {tab === 'simple' ? <LiveView view={view} send={send} /> : null}
-        {tab === 'expert' ? <ExpertScreen state={view.consoleState} /> : null}
+        {tab === 'expert' ? <DetailView view={view} send={send} /> : null}
         {tab === 'setup' ? <SetupView view={view} send={send} /> : null}
         {view.lastSummary ? (
           <p className="text-sm text-slate-400">최근 결과: {view.lastSummary}</p>

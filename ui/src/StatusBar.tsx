@@ -48,13 +48,13 @@ export function StatusBar({
         </div>
 
         <nav className="flex flex-wrap gap-2">
-          <TabButton active={tab === 'simple'} onClick={() => onTab('simple')}>
+          <TabButton testId="tab-simple" active={tab === 'simple'} onClick={() => onTab('simple')}>
             현장 간편
           </TabButton>
-          <TabButton active={tab === 'expert'} onClick={() => onTab('expert')}>
+          <TabButton testId="tab-expert" active={tab === 'expert'} onClick={() => onTab('expert')}>
             전문가 세부
           </TabButton>
-          <TabButton active={tab === 'setup'} onClick={() => onTab('setup')}>
+          <TabButton testId="tab-setup" active={tab === 'setup'} onClick={() => onTab('setup')}>
             기기·역할 설정
           </TabButton>
         </nav>
@@ -89,14 +89,17 @@ function TabButton({
   active,
   onClick,
   children,
+  testId,
 }: {
   active: boolean;
   onClick: () => void;
   children: string;
+  testId: string;
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       onClick={onClick}
       className={`rounded-md px-3 text-sm ${
         active ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-200'

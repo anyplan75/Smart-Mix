@@ -14,6 +14,7 @@ import {
   type ConsoleState,
 } from '@console-ai-hub/shared';
 import type { ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
+import type { ChannelDetail, DetailValue } from '../core/channel-detail.js';
 import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
 import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 
@@ -30,6 +31,8 @@ export interface UiWsServerOptions {
 
 type UiInbound =
   | { type: 'UI_SET_PARAM'; channelId: string; param: ChannelParam; value: ChannelParamValue }
+  | { type: 'UI_SET_DETAIL'; channelId: string; detail: ChannelDetail; value: DetailValue }
+  | { type: 'UI_SET_AFS2'; enabled: boolean }
   | { type: 'UI_SET_RECALL_SAFE'; channelId: string; recallSafe: boolean }
   | { type: 'UI_SET_STYLE'; styleId: string; confirmed?: boolean }
   | { type: 'UI_SET_LIVE_LOCK'; enabled: boolean }
@@ -59,6 +62,8 @@ export interface UiStateMessage {
   connectionHost: string;
   styles: Array<{ id: string; name: string; hint: string }>;
   logs: UiLogEntry[];
+  /** 가상·실제 Ui 시리즈에서 읽은 AFS2 켜짐 여부 */
+  afs2Enabled: boolean;
 }
 
 export interface UiMeterMessage {
@@ -75,6 +80,9 @@ export class UiWsServer {
   private server: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
   private meterTimer: ReturnType<typeof setInterval> | null = null;
+  /** 화면 요청과 상태 읽기를 한 줄로 세워 콘솔 조회가 겹치지 않게 합니다 */
+  private workChain: Promise<void> = Promise.resolve();
+  private physicalBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: UiWsServerOptions) {
     if (options.runtime) {
@@ -101,9 +109,9 @@ export class UiWsServer {
     });
     server.on('connection', (socket) => {
       this.clients.add(socket);
-      void this.sendState(socket);
+      void this.enqueueWork(() => this.sendState(socket));
       socket.on('message', (data) => {
-        void this.handleMessage(socket, String(data));
+        void this.enqueueWork(() => this.handleMessage(socket, String(data)));
       });
       socket.on('close', () => {
         this.clients.delete(socket);
@@ -131,9 +139,22 @@ export class UiWsServer {
     this.server = null;
   }
 
+  private enqueueWork(task: () => Promise<void>): Promise<void> {
+    const run = this.workChain.then(task, task);
+    this.workChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   private bindPhysical(): void {
     this.engine.onPhysicalNotice(() => {
-      void this.broadcastState();
+      if (this.physicalBroadcastTimer) return;
+      this.physicalBroadcastTimer = setTimeout(() => {
+        this.physicalBroadcastTimer = null;
+        void this.enqueueWork(() => this.broadcastState());
+      }, 120);
     });
   }
 
@@ -166,6 +187,18 @@ export class UiWsServer {
       const result = await this.engine.applyUiParam(message.channelId, message.param, message.value, {
         manual: true,
       });
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SET_DETAIL') {
+      const result = await this.engine.applyUiDetail(message.channelId, message.detail, message.value);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SET_AFS2') {
+      const result = await this.engine.setAfs2Enabled(Boolean(message.enabled));
       this.send(socket, result);
       await this.broadcastState();
       return;
@@ -273,6 +306,9 @@ export class UiWsServer {
   private async buildStateMessage(): Promise<UiStateMessage> {
     const lastSnapshotId = this.engine.getLastSnapshotId();
     const state = await this.engine.getUiState();
+    const afs2Enabled = state.capabilities.hasFeedbackSuppressor
+      ? await this.engine.getAfs2Enabled()
+      : false;
     return {
       type: 'UI_STATE',
       state,
@@ -285,6 +321,7 @@ export class UiWsServer {
       connectionHost: this.engine.getConnectionHost(),
       styles: LIVE_STYLE_CARDS.map((item) => ({ id: item.id, name: item.name, hint: item.hint })),
       logs: this.engine.getLogs(),
+      afs2Enabled,
     };
   }
 

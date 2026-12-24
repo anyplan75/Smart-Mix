@@ -16,12 +16,12 @@ pnpm build
 pnpm typecheck
 pnpm test
 pnpm run test:stage1
+pnpm run dev
 pnpm run dev:engine
 pnpm run dev:ui
 ```
 
-화면을 보려면 터미널 두 개에서 `pnpm run dev:engine`과 `pnpm run dev:ui`를 켭니다.
-엔진 화면 서버는 9101, 화면 개발 서버는 5173입니다.
+화면을 보려면 `pnpm run dev` 한 번이면 됩니다. 엔진 화면 서버는 9101, 화면 개발 서버는 5173입니다.
 
 macOS와 Windows에서 같은 명령을 씁니다. OS 전용 셸 명령(`rm`, `cp` 등)을 스크립트에 넣지 않습니다.
 

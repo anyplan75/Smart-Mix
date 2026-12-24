@@ -210,6 +210,7 @@ function RoleFader({
       <p className="mt-2 text-xs text-slate-400">{meter.toFixed(1)} dB</p>
       <input
         className="fader touch-lock mt-2"
+        data-testid={`live-fader-${channel.channelId}`}
         type="range"
         min={-60}
         max={10}
@@ -224,10 +225,13 @@ function RoleFader({
         }}
         onPointerCancel={() => setLocal(null)}
       />
-      <p className="mt-2 text-sm">{value.toFixed(1)} dB</p>
+      <p className="mt-2 text-sm" data-testid={`live-fader-db-${channel.channelId}`}>
+        {value.toFixed(1)} dB
+      </p>
       <button
         type="button"
         disabled={disabled}
+        data-testid={`live-mute-${channel.channelId}`}
         onClick={onMute}
         className={`mt-2 w-full rounded-md text-sm font-semibold ${
           channel.mute ? 'bg-red-500 text-white' : 'bg-slate-700 text-slate-100'

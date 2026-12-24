@@ -66,6 +66,15 @@ export interface ChannelSendState {
   muted: boolean;
 }
 
+/** 게이트(작은 소리를 잘라 주는 장치) 상태 */
+export interface GateState {
+  enabled: boolean;
+  /** 이 크기보다 작은 소리를 줄이기 시작 (dB) */
+  thresholdDb: number;
+  /** 줄이는 양 (dB) */
+  rangeDb: number;
+}
+
 /**
  * 채널 하나의 현재 상태.
  * AI가 값을 바꾸기 전에 "지금 믹서가 이렇게 되어 있다"를 담습니다.
@@ -97,6 +106,7 @@ export interface ChannelState {
   hpfHz: number;
   eq: EqBandState[];
   compressor: CompressorState;
+  gate: GateState;
   sends: ChannelSendState[];
 }
 

@@ -50,6 +50,24 @@ input[type='range'],
   height: 180px;
 }
 
+.detail-view .fader {
+  height: 112px;
+}
+
+.eq-graph {
+  touch-action: none;
+}
+
+.mixer-strips {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.mixer-strips .fader {
+  width: 44px;
+}
+
 .manual-blink {
   border: 2px solid #f59e0b;
   animation: manual-pulse 1s ease-in-out infinite;

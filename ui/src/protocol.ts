@@ -43,6 +43,7 @@ export interface UiStateMessage {
   connectionHost: string;
   styles: UiStyleCard[];
   logs: UiLogEntry[];
+  afs2Enabled: boolean;
 }
 
 export interface UiMeterMessage {

@@ -10,6 +10,14 @@
 import WebSocket from 'ws';
 import type { ChannelState, ConsoleState } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
+import {
+  detailEquals,
+  parseUiDetailPath,
+  uiDetailPath,
+  writeDetail,
+  type ChannelDetail,
+  type DetailValue,
+} from '../core/channel-detail.js';
 import { dbToUiMix, parseChannelNumber, uiMixToDb } from '../core/units.js';
 import {
   type BaseConsoleAdapter,
@@ -17,7 +25,6 @@ import {
   type ChannelParamValue,
   type PhysicalChangeCallback,
   type PhysicalChangeEvent,
-  verifyReadBack,
 } from './base-adapter.js';
 
 export const UI_SERIES_DEFAULT_PORT = 80;
@@ -53,6 +60,8 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   private aliveTimer: ReturnType<typeof setInterval> | null = null;
   private connected = false;
   private dumpReady: Promise<void> | null = null;
+  /** 콘솔 질문을 한 줄로 세워, 동시에 같은 주소를 묻지 않게 합니다 */
+  private ioChain: Promise<void> = Promise.resolve();
 
   constructor(options: UiSeriesAdapterOptions = {}) {
     this.host = options.host ?? '127.0.0.1';
@@ -98,7 +107,8 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     }
     for (const waiter of this.waiters) {
       clearTimeout(waiter.timer);
-      waiter.reject(new Error('연결이 끊어졌습니다'));
+      // 기다리는 쪽이 없어도 엔진 전체가 죽지 않게 거절을 삼킵니다
+      void Promise.resolve().then(() => waiter.reject(new Error('연결이 끊어졌습니다'))).catch(() => undefined);
     }
     this.waiters = [];
     if (this.socket) {
@@ -110,22 +120,30 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   }
 
   async getFullState(): Promise<ConsoleState> {
+    return this.enqueueIo(() => this.readFullState());
+  }
+
+  private async readFullState(): Promise<ConsoleState> {
     this.ensureConnected();
     const count = this.state.capabilities.channelCount;
     for (let n = 1; n <= count; n += 1) {
       const channelId = `ch${String(n).padStart(2, '0')}`;
       const channel = this.requireChannel(channelId);
-      channel.faderDb = asNumber(await this.readBackParam(channelId, 'faderDb'));
-      channel.mute = asBoolean(await this.readBackParam(channelId, 'mute'));
-      channel.gainDb = asNumber(await this.readBackParam(channelId, 'gainDb'));
-      channel.hpfHz = asNumber(await this.readBackParam(channelId, 'hpfHz'));
-      channel.name = String(await this.readBackParam(channelId, 'name'));
+      channel.faderDb = asNumber(await this.readParamNow(channelId, 'faderDb'));
+      channel.mute = asBoolean(await this.readParamNow(channelId, 'mute'));
+      channel.gainDb = asNumber(await this.readParamNow(channelId, 'gainDb'));
+      channel.hpfHz = asNumber(await this.readParamNow(channelId, 'hpfHz'));
+      channel.name = String(await this.readParamNow(channelId, 'name'));
     }
     this.state.connection = 'connected';
     return cloneConsoleState(this.state);
   }
 
   async setChannelParam(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
+    return this.enqueueIo(() => this.writeParamNow(ch, param, value));
+  }
+
+  private async writeParamNow(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
     this.ensureConnected();
     const path = this.pathFor(ch, param);
     const encoded = this.toWireValue(param, value);
@@ -139,10 +157,21 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     }
     await echoed;
     this.applyLocal(ch, param, value);
-    await verifyReadBack(this, ch, param, value);
+    const actual = await this.readParamNow(ch, param);
+    if (
+      typeof value === 'number' && typeof actual === 'number'
+        ? Math.abs(actual - value) > 0.25
+        : actual !== value && !(param === 'mute' && Boolean(actual) === Boolean(value))
+    ) {
+      throw new Error(`재확인 실패: ${ch} ${param}`);
+    }
   }
 
   async readBackParam(ch: string, param: ChannelParam): Promise<ChannelParamValue> {
+    return this.enqueueIo(() => this.readParamNow(ch, param));
+  }
+
+  private async readParamNow(ch: string, param: ChannelParam): Promise<ChannelParamValue> {
     this.ensureConnected();
     const path = this.pathFor(ch, param);
     this.cache.delete(path);
@@ -154,6 +183,55 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
 
   onPhysicalChange(callback: PhysicalChangeCallback): void {
     this.physicalListeners.push(callback);
+  }
+
+  /** EQ·컴프·게이트·센드 값을 보내고 다시 읽어 확인합니다 */
+  async setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void> {
+    return this.enqueueIo(() => this.writeDetailNow(ch, detail, value));
+  }
+
+  async readBackDetail(ch: string, detail: ChannelDetail): Promise<DetailValue> {
+    return this.enqueueIo(() => this.readDetailNow(ch, detail));
+  }
+
+  private async writeDetailNow(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void> {
+    this.ensureConnected();
+    const path = uiDetailPath(parseChannelNumber(ch) - 1, detail);
+    this.cache.delete(path);
+    const echoed = this.waitForPath(path);
+    this.sendRaw(`SETD^${path}^${this.toDetailWire(detail, value)}`);
+    await echoed;
+    writeDetail(this.requireChannel(ch), detail, value);
+    const actual = await this.readDetailNow(ch, detail);
+    if (!detailEquals(value, actual)) {
+      throw new Error(`재확인 실패: ${ch} 세부 값`);
+    }
+  }
+
+  private async readDetailNow(ch: string, detail: ChannelDetail): Promise<DetailValue> {
+    this.ensureConnected();
+    const path = uiDetailPath(parseChannelNumber(ch) - 1, detail);
+    this.cache.delete(path);
+    const pending = this.waitForPath(path);
+    this.sendRaw(`GET^${path}`);
+    const raw = await pending;
+    const actual = this.fromDetailWire(detail, raw);
+    writeDetail(this.requireChannel(ch), detail, actual);
+    return actual;
+  }
+
+  private toDetailWire(detail: ChannelDetail, value: DetailValue): string {
+    if (detail.field === 'enabled' || detail.field === 'muted') {
+      return Boolean(value) ? '1' : '0';
+    }
+    return String(Number(value));
+  }
+
+  private fromDetailWire(detail: ChannelDetail, raw: string): DetailValue {
+    if (detail.field === 'enabled' || detail.field === 'muted') {
+      return Number(raw) === 1;
+    }
+    return Number(raw);
   }
 
   /** 역할 표찰은 콘솔이 아니라 엔진이 기억합니다 */
@@ -168,6 +246,10 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
 
   /** 내장 AFS2(자동 되울림 억제기)를 켜거나 끕니다 */
   async setAfs2Enabled(enabled: boolean): Promise<void> {
+    return this.enqueueIo(() => this.writeAfs2Now(enabled));
+  }
+
+  private async writeAfs2Now(enabled: boolean): Promise<void> {
     this.ensureConnected();
     this.cache.delete('afs.enabled');
     const pending = this.waitForPath('afs.enabled');
@@ -196,11 +278,27 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   }
 
   async getAfs2Enabled(): Promise<boolean> {
+    return this.enqueueIo(() => this.readAfs2Now());
+  }
+
+  private async readAfs2Now(): Promise<boolean> {
     this.ensureConnected();
     const cached = this.cache.get('afs.enabled');
     if (cached !== undefined) return Number(cached) === 1;
-    const raw = await this.waitForPath('afs.enabled');
+    this.cache.delete('afs.enabled');
+    const pending = this.waitForPath('afs.enabled');
+    this.sendRaw('GET^afs.enabled');
+    const raw = await pending;
     return Number(raw) === 1;
+  }
+
+  private enqueueIo<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.ioChain.then(task, task);
+    this.ioChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private ensureConnected(): void {
@@ -307,6 +405,17 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   }
 
   private applyIncoming(path: string, value: string): void {
+    const detailParsed = parseUiDetailPath(path);
+    if (detailParsed) {
+      const channel = this.state.channels[detailParsed.channelId];
+      if (!channel) return;
+      try {
+        writeDetail(channel, detailParsed.detail, this.fromDetailWire(detailParsed.detail, value));
+      } catch {
+        // 없는 밴드·센드 주소는 무시합니다
+      }
+      return;
+    }
     const parsed = parseUiChannelPath(path);
     if (!parsed) return;
     const channelValue = this.fromWireValue(parsed.param, value);
@@ -327,13 +436,15 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   private waitForPath(path: string): Promise<string> {
     const cached = this.cache.get(path);
     if (cached !== undefined) return Promise.resolve(cached);
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w.timer !== timer);
         reject(new Error(`콘솔 응답이 없습니다: ${path}`));
       }, this.timeoutMs);
       this.waiters.push({ path, resolve, reject, timer });
     });
+    void promise.catch(() => undefined);
+    return promise;
   }
 
   private markLocalWrite(ch: string, param: ChannelParam): void {

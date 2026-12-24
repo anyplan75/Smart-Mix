@@ -9,6 +9,13 @@
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
+import {
+  parseUiDetailPath,
+  readDetail,
+  writeDetail,
+  type ChannelDetail,
+  type DetailValue,
+} from '../core/channel-detail.js';
 import { dbToUiMix, sleep, uiMixToDb } from '../core/units.js';
 
 export const MOCK_UI24R_PORT = 8080;
@@ -140,6 +147,16 @@ export class MockUi24r {
 
   private readPath(path: string): string | undefined {
     if (this.extras.has(path)) return this.extras.get(path);
+    const detail = parseUiDetailPath(path);
+    if (detail) {
+      const channel = this.state.channels[detail.channelId];
+      if (!channel) return undefined;
+      try {
+        return this.toUiDetail(detail.detail, readDetail(channel, detail.detail));
+      } catch {
+        return undefined;
+      }
+    }
     const match = /^i\.(\d+)\.(mix|mute|gain|hpf|name)$/.exec(path);
     if (!match || match[1] === undefined || match[2] === undefined) return undefined;
     const channelId = `ch${String(Number.parseInt(match[1], 10) + 1).padStart(2, '0')}`;
@@ -166,6 +183,17 @@ export class MockUi24r {
       this.extras.set(path, value);
       return;
     }
+    const detail = parseUiDetailPath(path);
+    if (detail) {
+      const channel = this.state.channels[detail.channelId];
+      if (!channel) return;
+      try {
+        writeDetail(channel, detail.detail, this.fromUiDetail(detail.detail, value));
+      } catch {
+        // 없는 밴드·센드는 무시합니다
+      }
+      return;
+    }
     const match = /^i\.(\d+)\.(mix|mute|gain|hpf|name)$/.exec(path);
     if (!match || match[1] === undefined || match[2] === undefined) return;
     const channelId = `ch${String(Number.parseInt(match[1], 10) + 1).padStart(2, '0')}`;
@@ -188,6 +216,16 @@ export class MockUi24r {
         channel.name = value;
         break;
     }
+  }
+
+  private toUiDetail(detail: ChannelDetail, value: DetailValue): string {
+    if (detail.field === 'enabled' || detail.field === 'muted') return Boolean(value) ? '1' : '0';
+    return String(Number(value));
+  }
+
+  private fromUiDetail(detail: ChannelDetail, raw: string): DetailValue {
+    if (detail.field === 'enabled' || detail.field === 'muted') return Number(raw) === 1;
+    return Number(raw);
   }
 
   private broadcast(message: string): void {

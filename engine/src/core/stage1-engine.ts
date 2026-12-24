@@ -23,6 +23,21 @@ import {
   markManualOverride,
 } from './safety-guard.js';
 import { SnapshotStore, UNDO_DEADLINE_MS } from './snapshot.js';
+import {
+  detailEquals,
+  type ChannelDetail,
+  type DetailValue,
+} from './channel-detail.js';
+
+interface DetailAdapter extends BaseConsoleAdapter {
+  setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void>;
+  readBackDetail(ch: string, detail: ChannelDetail): Promise<DetailValue>;
+}
+
+interface Afs2Adapter extends BaseConsoleAdapter {
+  setAfs2Enabled(enabled: boolean): Promise<void>;
+  getAfs2Enabled(): Promise<boolean>;
+}
 
 export type PermissionMode = 'director' | 'performer';
 
@@ -92,13 +107,21 @@ export class Stage1Engine {
     await this.adapter.connect();
     this.adapter.onPhysicalChange((event) => {
       if (event.param !== 'faderDb') return;
+      const channel = this.state?.channels[event.channelId];
+      if (channel && typeof event.value === 'number' && Math.abs(channel.faderDb - event.value) < 0.2) {
+        return;
+      }
       this.handlePhysicalFader(event.channelId);
     });
     this.state = await this.adapter.getFullState();
   }
 
   async stop(): Promise<void> {
-    await this.adapter.disconnect();
+    try {
+      await this.adapter.disconnect();
+    } catch {
+      // 연결을 끊는 중의 늦은 응답 오류는 무시합니다
+    }
   }
 
   onPhysicalNotice(callback: () => void): void {
@@ -262,6 +285,95 @@ export class Stage1Engine {
       );
     }
     return this.writeParam(cmdId, state, channelId, param, value);
+  }
+
+  /** 전문가 세부 화면의 EQ·컴프·게이트·센드를 적용하고 다시 읽습니다 */
+  async applyUiDetail(
+    channelId: string,
+    detail: ChannelDetail,
+    value: DetailValue,
+  ): Promise<CommandResultMessage> {
+    const cmdId = `ui-detail-${Date.now()}`;
+    if (this.permissionMode === 'performer') {
+      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
+    }
+    const adapter = this.detailAdapter();
+    if (!adapter) {
+      return this.result(cmdId, 'FAILED', '이 연결기는 세부 값을 다루지 못합니다', false);
+    }
+    const state = await this.getUiState();
+    const channel = state.channels[channelId];
+    if (!channel) {
+      return this.result(cmdId, 'FAILED', `없는 채널입니다: ${channelId}`, false);
+    }
+    try {
+      const snapshotId = this.snapshots.capture(state);
+      await adapter.setChannelDetail(channelId, detail, value);
+      const verifiedValue = await adapter.readBackDetail(channelId, detail);
+      const verified = detailEquals(value, verifiedValue);
+      if (verified) this.rememberSnapshot(cmdId, snapshotId);
+      await this.getUiState();
+      return {
+        type: 'COMMAND_RESULT',
+        cmdId,
+        status: verified ? 'APPLIED' : 'FAILED',
+        ...(verified ? { undoSnapshotId: snapshotId } : {}),
+        summary: verified
+          ? `${channelId} 세부 값을 바꿨고 콘솔에서 확인했습니다`
+          : '콘솔에서 바뀐 세부 값을 확인하지 못했습니다',
+        verifiedByConsole: verified,
+      };
+    } catch (error) {
+      return this.result(
+        cmdId,
+        'FAILED',
+        error instanceof Error ? error.message : '세부 값을 바꾸지 못했습니다',
+        false,
+      );
+    }
+  }
+
+  async getAfs2Enabled(): Promise<boolean> {
+    const adapter = this.afs2Adapter();
+    if (!adapter) return false;
+    try {
+      return await adapter.getAfs2Enabled();
+    } catch {
+      return false;
+    }
+  }
+
+  async setAfs2Enabled(enabled: boolean): Promise<CommandResultMessage> {
+    const cmdId = `ui-afs2-${Date.now()}`;
+    if (this.permissionMode === 'performer') {
+      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
+    }
+    const adapter = this.afs2Adapter();
+    if (!adapter) {
+      return this.result(cmdId, 'FAILED', '이 기기에는 자동 되울림 억제(AFS2)가 없습니다', false);
+    }
+    try {
+      await adapter.setAfs2Enabled(enabled);
+      const actual = await adapter.getAfs2Enabled();
+      const verified = actual === enabled;
+      return this.result(
+        cmdId,
+        verified ? 'APPLIED' : 'FAILED',
+        verified
+          ? enabled
+            ? '자동 되울림 억제를 켰고 콘솔에서 확인했습니다'
+            : '자동 되울림 억제를 껐고 콘솔에서 확인했습니다'
+          : '자동 되울림 억제 값을 콘솔에서 확인하지 못했습니다',
+        verified,
+      );
+    } catch (error) {
+      return this.result(
+        cmdId,
+        'FAILED',
+        error instanceof Error ? error.message : '자동 되울림 억제를 바꾸지 못했습니다',
+        false,
+      );
+    }
   }
 
   setRecallSafe(channelId: string, recallSafe: boolean): CommandResultMessage {
@@ -575,6 +687,22 @@ export class Stage1Engine {
   private clearSnapshot(): void {
     this.lastSnapshotId = null;
     this.lastSnapshotAt = null;
+  }
+
+  private detailAdapter(): DetailAdapter | null {
+    const adapter = this.adapter as DetailAdapter;
+    if (typeof adapter.setChannelDetail === 'function' && typeof adapter.readBackDetail === 'function') {
+      return adapter;
+    }
+    return null;
+  }
+
+  private afs2Adapter(): Afs2Adapter | null {
+    const adapter = this.adapter as Afs2Adapter;
+    if (typeof adapter.setAfs2Enabled === 'function' && typeof adapter.getAfs2Enabled === 'function') {
+      return adapter;
+    }
+    return null;
   }
 
   private writeAdapterRecallSafe(channelId: string, recallSafe: boolean): void {

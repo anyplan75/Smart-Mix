@@ -32,6 +32,7 @@ export interface EngineViewState {
   logs: UiLogEntry[];
   meters: Record<string, number>;
   lastSummary: string;
+  afs2Enabled: boolean;
 }
 
 const emptyState: EngineViewState = {
@@ -48,6 +49,7 @@ const emptyState: EngineViewState = {
   logs: [],
   meters: {},
   lastSummary: '',
+  afs2Enabled: false,
 };
 
 export function useEngineSocket(): {
@@ -104,6 +106,7 @@ export function useEngineSocket(): {
             connectionHost: stateMsg.connectionHost ?? prev.connectionHost,
             styles: stateMsg.styles ?? prev.styles,
             logs: stateMsg.logs ?? prev.logs,
+            afs2Enabled: Boolean(stateMsg.afs2Enabled),
           }));
           return;
         }

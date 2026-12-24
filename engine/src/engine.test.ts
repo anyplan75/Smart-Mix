@@ -101,6 +101,14 @@ describe('XR16 모의 콘솔', () => {
     assert.ok(mock.xremoteCount >= 1);
   });
 
+  it('EQ와 게이트 값을 바꾸고 다시 읽어 확인한다', async () => {
+    await adapter.setChannelDetail('ch01', { kind: 'eq', band: 0, field: 'gainDb' }, 3);
+    const gain = Number(await adapter.readBackDetail('ch01', { kind: 'eq', band: 0, field: 'gainDb' }));
+    assert.ok(Math.abs(gain - 3) < 0.3);
+    await adapter.setChannelDetail('ch01', { kind: 'gate', field: 'enabled' }, true);
+    assert.equal(await adapter.readBackDetail('ch01', { kind: 'gate', field: 'enabled' }), true);
+  });
+
   it('물리 페이더 조작이 이벤트로 온다', async () => {
     const event = await new Promise<{ channelId: string; param: string }>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('물리 이벤트 없음')), 1500);
@@ -162,6 +170,9 @@ describe('Ui24R 모의 콘솔', () => {
     await adapter.setAfs2Enabled(true);
     assert.equal(await adapter.getAfs2Enabled(), true);
     await adapter.clearAfs2Filters();
+    await adapter.setChannelDetail('ch01', { kind: 'comp', field: 'thresholdDb' }, -12);
+    const thr = Number(await adapter.readBackDetail('ch01', { kind: 'comp', field: 'thresholdDb' }));
+    assert.ok(Math.abs(thr - -12) < 0.3);
   });
 
   it('물리 페이더와 지연을 흉내 낸다', async () => {

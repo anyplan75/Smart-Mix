@@ -13,6 +13,7 @@ export type {
   EqBandState,
   CompressorState,
   ChannelSendState,
+  GateState,
   ChannelState,
   MasterOutputState,
   ConsoleState,

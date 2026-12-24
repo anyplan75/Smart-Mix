@@ -11,6 +11,14 @@ import { Server } from 'node-osc';
 import type { ChannelState, ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
 import {
+  detailEquals,
+  oscDetailAddress,
+  parseOscDetailAddress,
+  writeDetail,
+  type ChannelDetail,
+  type DetailValue,
+} from '../core/channel-detail.js';
+import {
   dbToX32Fader,
   formatOscChannel,
   parseChannelNumber,
@@ -24,7 +32,6 @@ import {
   type PhysicalChangeCallback,
   type PhysicalChangeEvent,
   paramValuesMatch,
-  verifyReadBack,
 } from './base-adapter.js';
 
 /** /xremote는 10초마다 다시 보내야 콘솔이 변경 소식을 계속 줍니다 */
@@ -61,6 +68,8 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   private waiters: Waiter[] = [];
   private lastLocalWrite = new Map<string, { at: number; value: ChannelParamValue }>();
   private connected = false;
+  /** OSC 질문과 쓰기를 한 줄로 세워 응답이 섞이지 않게 합니다 */
+  private ioChain: Promise<void> = Promise.resolve();
 
   constructor(options: OscAdapterOptions) {
     this.host = options.host ?? '127.0.0.1';
@@ -95,7 +104,9 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     }
     for (const waiter of this.waiters) {
       clearTimeout(waiter.timer);
-      waiter.reject(new Error('연결이 끊어졌습니다'));
+      void Promise.resolve()
+        .then(() => waiter.reject(new Error('연결이 끊어졌습니다')))
+        .catch(() => undefined);
     }
     this.waiters = [];
     if (this.socket) {
@@ -107,22 +118,30 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   }
 
   async getFullState(): Promise<ConsoleState> {
+    return this.enqueueIo(() => this.readFullState());
+  }
+
+  private async readFullState(): Promise<ConsoleState> {
     this.ensureConnected();
     const count = this.state.capabilities.channelCount;
     for (let n = 1; n <= count; n += 1) {
       const channelId = `ch${String(n).padStart(2, '0')}`;
       const channel = this.requireChannel(channelId);
-      channel.faderDb = asNumber(await this.readBackParam(channelId, 'faderDb'));
-      channel.mute = asBoolean(await this.readBackParam(channelId, 'mute'));
-      channel.gainDb = asNumber(await this.readBackParam(channelId, 'gainDb'));
-      channel.hpfHz = asNumber(await this.readBackParam(channelId, 'hpfHz'));
-      channel.name = String(await this.readBackParam(channelId, 'name'));
+      channel.faderDb = asNumber(await this.readParamNow(channelId, 'faderDb'));
+      channel.mute = asBoolean(await this.readParamNow(channelId, 'mute'));
+      channel.gainDb = asNumber(await this.readParamNow(channelId, 'gainDb'));
+      channel.hpfHz = asNumber(await this.readParamNow(channelId, 'hpfHz'));
+      channel.name = String(await this.readParamNow(channelId, 'name'));
     }
     this.state.connection = this.connected ? 'connected' : 'disconnected';
     return cloneConsoleState(this.state);
   }
 
   async setChannelParam(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
+    return this.enqueueIo(() => this.writeParamNow(ch, param, value));
+  }
+
+  private async writeParamNow(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
     this.ensureConnected();
     const address = this.addressFor(ch, param);
     const oscValue = this.toOscValue(param, value);
@@ -132,10 +151,17 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     await this.send(address, oscValue);
     await echo.promise;
     this.applyLocal(ch, param, value);
-    await verifyReadBack(this, ch, param, value);
+    const actual = await this.readParamNow(ch, param);
+    if (!paramValuesMatch(value, actual)) {
+      throw new Error(`재확인 실패: ${ch} ${param}`);
+    }
   }
 
   async readBackParam(ch: string, param: ChannelParam): Promise<ChannelParamValue> {
+    return this.enqueueIo(() => this.readParamNow(ch, param));
+  }
+
+  private async readParamNow(ch: string, param: ChannelParam): Promise<ChannelParamValue> {
     this.ensureConnected();
     const address = this.addressFor(ch, param);
     const args = await this.query(address);
@@ -144,6 +170,53 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
 
   onPhysicalChange(callback: PhysicalChangeCallback): void {
     this.physicalListeners.push(callback);
+  }
+
+  /** EQ·컴프·게이트·센드 값을 보내고 다시 읽어 확인합니다 */
+  async setChannelDetail(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void> {
+    return this.enqueueIo(() => this.writeDetailNow(ch, detail, value));
+  }
+
+  async readBackDetail(ch: string, detail: ChannelDetail): Promise<DetailValue> {
+    return this.enqueueIo(() => this.readDetailNow(ch, detail));
+  }
+
+  private async writeDetailNow(ch: string, detail: ChannelDetail, value: DetailValue): Promise<void> {
+    this.ensureConnected();
+    const address = oscDetailAddress(parseChannelNumber(ch), detail);
+    const oscValue = this.toDetailOsc(detail, value);
+    const echo = this.waitForArmedMessage(address);
+    echo.arm();
+    await this.send(address, oscValue);
+    await echo.promise;
+    writeDetail(this.requireChannel(ch), detail, value);
+    const actual = await this.readDetailNow(ch, detail);
+    if (!detailEquals(value, actual)) {
+      throw new Error(`재확인 실패: ${ch} 세부 값`);
+    }
+  }
+
+  private async readDetailNow(ch: string, detail: ChannelDetail): Promise<DetailValue> {
+    this.ensureConnected();
+    const address = oscDetailAddress(parseChannelNumber(ch), detail);
+    const args = await this.query(address);
+    const actual = this.fromDetailOsc(detail, args[0]);
+    writeDetail(this.requireChannel(ch), detail, actual);
+    return actual;
+  }
+
+  private toDetailOsc(detail: ChannelDetail, value: DetailValue): unknown {
+    if (detail.field === 'enabled' || detail.field === 'muted') {
+      const on = detail.field === 'muted' ? !Boolean(value) : Boolean(value);
+      return on ? 1 : 0;
+    }
+    return { type: 'float', value: Number(value) };
+  }
+
+  private fromDetailOsc(detail: ChannelDetail, raw: unknown): DetailValue {
+    if (detail.field === 'enabled') return Number(raw) === 1;
+    if (detail.field === 'muted') return Number(raw) === 0;
+    return Number(raw);
   }
 
   /** 역할 표찰은 콘솔이 아니라 엔진이 기억합니다 */
@@ -171,6 +244,15 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
       throw new Error('마스터 음소거 재확인에 실패했습니다');
     }
     this.state.master.mute = mute;
+  }
+
+  private enqueueIo<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.ioChain.then(task, task);
+    this.ioChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private ensureConnected(): void {
@@ -294,6 +376,7 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
       waiter = { address, armed: false, resolve, reject, timer };
       this.waiters.push(waiter);
     });
+    void promise.catch(() => undefined);
     return {
       promise,
       arm: () => {
@@ -318,6 +401,17 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   }
 
   private applyIncoming(address: string, args: unknown[], notifyPhysical: boolean): void {
+    const detailParsed = parseOscDetailAddress(address);
+    if (detailParsed) {
+      const channel = this.state.channels[detailParsed.channelId];
+      if (!channel) return;
+      try {
+        writeDetail(channel, detailParsed.detail, this.fromDetailOsc(detailParsed.detail, unwrapOscArg(args[0])));
+      } catch {
+        // 없는 밴드·센드 주소는 무시합니다
+      }
+      return;
+    }
     const parsed = parseOscChannelAddress(address, this.kind);
     if (!parsed) return;
     const { channelId, param } = parsed;
