@@ -4,7 +4,7 @@
  *
  * 실제 콘솔 USB 없이 다중 트랙 소리를 만듭니다.
  * 1번 채널은 70Hz 킥, 2번은 인도자 목소리, 3번은 드럼 전체 에너지,
- * 5번은 건반 음계가 올라갔다 내려갑니다.
+ * 5번은 건반 음계가 130Hz 근처에서 1046Hz 근처까지 올라갔다 내려갑니다.
  */
 
 export const MOCK_AUDIO_SAMPLE_RATE = 48000;
@@ -12,13 +12,22 @@ export const MOCK_AUDIO_CHANNELS = 8;
 /** 가상 장치를 고를 때 쓰는 이름. 실제 USB 장치가 아니어도 분석을 시험할 수 있습니다 */
 export const MOCK_AUDIO_DEVICE_ID = 'mock-audio';
 
-/** 건반이 차례로 내는 음. 올라간 뒤 다시 내려갑니다 */
-export const KEYBOARD_SCALE_HZ = [261.63, 293.66, 329.63, 349.23, 392.0, 349.23, 329.63, 293.66];
+/**
+ * 건반이 차례로 내는 음.
+ * 색상 정규화 범위(130~1046Hz)의 처음부터 끝까지 올라간 뒤 다시 내려갑니다.
+ */
+export const KEYBOARD_SCALE_HZ = [
+  130.81, 146.83, 164.81, 174.61, 196.0, 220.0, 246.94, 261.63, 293.66, 329.63, 349.23, 392.0, 440.0,
+  493.88, 523.25, 587.33, 659.25, 698.46, 783.99, 880.0, 987.77, 1046.5, 987.77, 880.0, 783.99, 698.46,
+  659.25, 587.33, 523.25, 493.88, 440.0, 392.0, 349.23, 329.63, 293.66, 261.63, 246.94, 220.0, 196.0,
+  174.61, 164.81, 146.83,
+];
 
 const KICK_HZ = 70;
 const KICK_PERIOD_SEC = 0.5;
 const KICK_LENGTH_SEC = 0.12;
-const NOTE_LENGTH_SEC = 0.35;
+/** 한 음이 짧게 이어져, 몇 초 안에 전체 음역을 올라갑니다 */
+const NOTE_LENGTH_SEC = 0.12;
 const LEADER_HZ = 220;
 const DRUM_HZ = 90;
 
@@ -72,6 +81,6 @@ function drumSample(time: number): number {
 
 function keyboardSample(time: number): number {
   const index = Math.floor(time / NOTE_LENGTH_SEC) % KEYBOARD_SCALE_HZ.length;
-  const hz = KEYBOARD_SCALE_HZ[index] ?? 261.63;
+  const hz = KEYBOARD_SCALE_HZ[index] ?? 130.81;
   return Math.sin(2 * Math.PI * hz * time) * 0.45;
 }

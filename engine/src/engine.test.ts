@@ -1003,11 +1003,11 @@ describe('조명용 오디오 분석', () => {
 
   it('가상 건반 음높낮이를 읽는다', () => {
     const mock = new MockAudioDevice();
-    // 첫 음 도(261.63Hz)가 충분히 이어진 뒤를 봅니다
-    mock.read(ANALYSIS_SAMPLE_RATE / 10);
+    // 첫 음(130.81Hz)이 충분히 이어진 뒤를 봅니다
+    mock.read(Math.floor(ANALYSIS_SAMPLE_RATE * 0.04));
     const frame = mock.read(ANALYSIS_FRAME_SIZE)[4]!;
     const pitch = detectPitchHz(frame, ANALYSIS_SAMPLE_RATE);
-    assert.ok(Math.abs(pitch - 261.63) < 12, `읽은 음높낮이 ${pitch}`);
+    assert.ok(Math.abs(pitch - 130.81) < 12, `읽은 음높낮이 ${pitch}`);
   });
 
   it('attack과 release가 신호를 바로 튀지 않게 한다', () => {

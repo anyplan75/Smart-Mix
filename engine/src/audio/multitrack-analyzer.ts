@@ -250,7 +250,8 @@ export function bandEnergyDb(
 export function detectPitchHz(samples: Float32Array, sampleRate: number): number {
   const size = samples.length;
   const maxLag = Math.min(Math.floor(sampleRate / 70), Math.floor(size / 2));
-  const minLag = Math.max(2, Math.floor(sampleRate / 1000));
+  // 1046Hz까지 읽으려면 1000Hz 제한보다 조금 더 높은 음도 봐야 합니다
+  const minLag = Math.max(2, Math.floor(sampleRate / 1200));
   const diff = new Float64Array(maxLag + 1);
   for (let lag = 1; lag <= maxLag; lag += 1) {
     let sum = 0;

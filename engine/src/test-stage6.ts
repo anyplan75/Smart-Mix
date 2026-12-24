@@ -84,24 +84,30 @@ async function scenarioKeysColor(): Promise<ScenarioResult> {
   const inbox: TimedMessage[] = [];
   try {
     await light.start();
-    await light.setDevice(MOCK_AUDIO_DEVICE_ID);
     light.applyStyleEnabled(true);
+    await light.loop.stop();
     const socket = await connectLight(19162, inbox);
-    await sleep(1600);
+    inbox.length = 0;
+    await light.loop.start();
+    await sleep(2800);
     socket.close();
     const values = inbox
       .filter((item) => item.message.type === 'LIGHT_COLOR_SHIFT')
       .map((item) => (item.message as { normalizedValue: number }).normalizedValue);
-    if (values.length < 4) {
+    if (values.length < 8) {
       return { name, ok: false, detail: `색상 신호가 ${values.length}회뿐입니다` };
     }
     const first = values[0] ?? 0;
-    const peak = Math.max(...values);
-    const rising = peak > first + 0.02 && peak <= 1;
+    const peakIndex = values.reduce((best, value, index) => (value > (values[best] ?? 0) ? index : best), 0);
+    const peak = values[peakIndex] ?? 0;
+    const ascent = values.slice(0, peakIndex + 1);
+    const smooth = isSmoothRise(ascent);
+    // 중간에만 머물면 통과시키지 않습니다. 시작은 0 근처, 끝은 1 근처여야 합니다
+    const ok = first <= 0.08 && peak >= 0.92 && peak <= 1 && smooth;
     return {
       name,
-      ok: rising,
-      detail: `색상 ${values.length}회, 처음 ${first.toFixed(3)} → 최고 ${peak.toFixed(3)}`,
+      ok,
+      detail: `색상 ${values.length}회, 처음 ${first.toFixed(3)} → 최고 ${peak.toFixed(3)}${smooth ? '' : ', 증가가 고르지 않음'}`,
     };
   } catch (error) {
     return { name, ok: false, detail: errorText(error) };
@@ -214,6 +220,20 @@ async function waitFor(
     await sleep(5);
   }
   return inbox.find(match) ?? null;
+}
+
+/** 음계가 올라가는 동안 값이 크게 떨어지지 않고 전체적으로 커지는지 봅니다 */
+function isSmoothRise(values: number[]): boolean {
+  if (values.length < 6) return false;
+  let drops = 0;
+  for (let i = 1; i < values.length; i += 1) {
+    const prev = values[i - 1] ?? 0;
+    const next = values[i] ?? 0;
+    if (next + 0.06 < prev) drops += 1;
+  }
+  const first = values[0] ?? 0;
+  const last = values[values.length - 1] ?? 0;
+  return drops <= Math.max(2, Math.floor(values.length * 0.15)) && last >= first + 0.8;
 }
 
 function sleep(ms: number): Promise<void> {
