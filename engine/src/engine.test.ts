@@ -76,6 +76,7 @@ import {
   LightBridge,
   createOscReceiver,
 } from './server/light-bridge.js';
+import { LightSyncLoop } from './audio/light-sync-loop.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
 
@@ -1285,6 +1286,48 @@ describe('조명 규칙과 전송', () => {
       socket.close();
       await bridge.stop();
       await osc.close();
+    }
+  });
+
+  it('자동 루프가 가상 킥을 보내고, 연동을 끄면 바로 멈춘다', async () => {
+    const bridge = new LightBridge({ host: '127.0.0.1', wsPort: 19140, oscHost: '127.0.0.1', oscPort: 19141 });
+    const rules = new LightRuleEngine();
+    const loop = new LightSyncLoop({ rules, bridge, deviceId: MOCK_AUDIO_DEVICE_ID });
+    await bridge.start();
+    rules.setEnabled(true);
+    bridge.setEnabled(true);
+    const socket = new WebSocket('ws://127.0.0.1:19140');
+    const received: LightMessage[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => resolve());
+        socket.once('error', reject);
+      });
+      socket.on('message', (data) => {
+        received.push(JSON.parse(String(data)) as LightMessage);
+      });
+      await loop.start();
+      const started = Date.now();
+      while (Date.now() - started < 1500 && !received.some((item) => item.type === 'LIGHT_PULSE')) {
+        await waitMs(30);
+      }
+      assert.equal(received.some((item) => item.type === 'LIGHT_PULSE'), true);
+      rules.setEnabled(false);
+      bridge.setEnabled(false);
+      received.length = 0;
+      await waitMs(400);
+      assert.equal(received.some((item) => item.type === 'LIGHT_PULSE'), false);
+      rules.setEnabled(true);
+      bridge.setEnabled(true);
+      rules.setKillSwitch(true);
+      bridge.setKillSwitch(true);
+      received.length = 0;
+      await waitMs(400);
+      assert.equal(received.some((item) => item.type === 'LIGHT_PULSE'), false);
+    } finally {
+      await loop.stop();
+      socket.close();
+      await bridge.stop();
     }
   });
 });
