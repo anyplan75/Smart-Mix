@@ -35,6 +35,21 @@ export interface MockOscOptions {
   kind: ConsoleKind;
 }
 
+export interface MockRtaBin {
+  freqHz: number;
+  levelDb: number;
+}
+
+export interface MockNotchBand {
+  frequencyHz: number;
+  gainDb: number;
+  q: number;
+  enabled: boolean;
+}
+
+const RTA_BIN_COUNT = 31;
+const MASTER_NOTCH_COUNT = 8;
+
 export class MockOscMixer {
   readonly kind: ConsoleKind;
   readonly port: number;
@@ -45,6 +60,8 @@ export class MockOscMixer {
   private delayMs = 0;
   private failMode = false;
   private queue: Promise<void> = Promise.resolve();
+  private rtaBins: MockRtaBin[] = makeFlatRta();
+  private masterNotches: MockNotchBand[] = makeEmptyNotches();
   xremoteCount = 0;
 
   constructor(options: MockOscOptions) {
@@ -94,6 +111,42 @@ export class MockOscMixer {
     this.failMode = enabled;
   }
 
+  /** 시험용 가상 RTA 스펙트럼을 돌려줍니다 */
+  getRtaSpectrum(): MockRtaBin[] {
+    return this.rtaBins.map((bin) => ({ ...bin }));
+  }
+
+  /**
+   * 특정 주파수에 되울림처럼 뾰족한 봉우리를 만듭니다.
+   * 예: injectFeedback(2500, -12)
+   */
+  injectFeedback(freqHz: number, levelDb: number): void {
+    this.rtaBins = makeFlatRta();
+    let nearest = 0;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < this.rtaBins.length; i += 1) {
+      const bin = this.rtaBins[i];
+      if (!bin) continue;
+      const distance = Math.abs(bin.freqHz - freqHz);
+      if (distance < best) {
+        best = distance;
+        nearest = i;
+      }
+    }
+    const peak = this.rtaBins[nearest];
+    if (peak) {
+      peak.freqHz = freqHz;
+      peak.levelDb = levelDb;
+    }
+  }
+
+  /** 마스터 노치 한 칸의 현재 값 */
+  getMasterNotch(slot: number): MockNotchBand {
+    const band = this.masterNotches[slot];
+    if (!band) throw new Error(`없는 마스터 노치입니다: ${slot}`);
+    return { ...band };
+  }
+
   private requireChannel(channelId: string) {
     const channel = this.state.channels[channelId];
     if (!channel) throw new Error(`없는 채널입니다: ${channelId}`);
@@ -139,6 +192,10 @@ export class MockOscMixer {
     if (address === '/main/st/mix/on') {
       return this.state.master.mute ? 0 : 1;
     }
+    const rta = this.readRtaAddress(address);
+    if (rta !== undefined) return rta;
+    const notch = this.readMasterNotchAddress(address);
+    if (notch !== undefined) return notch;
     const detail = parseOscDetailAddress(address);
     if (detail) {
       const channel = this.state.channels[detail.channelId];
@@ -171,6 +228,7 @@ export class MockOscMixer {
       this.state.master.mute = Number(raw) === 0;
       return;
     }
+    if (this.writeMasterNotchAddress(address, unwrapOsc(raw))) return;
     const detail = parseOscDetailAddress(address);
     if (detail) {
       const channel = this.state.channels[detail.channelId];
@@ -203,6 +261,38 @@ export class MockOscMixer {
         channel.name = String(value);
         break;
     }
+  }
+
+  private readRtaAddress(address: string): unknown {
+    if (address === '/rta/count') return this.rtaBins.length;
+    const match = /^\/rta\/(\d+)\/(f|l)$/.exec(address);
+    if (!match || match[1] === undefined || match[2] === undefined) return undefined;
+    const bin = this.rtaBins[Number(match[1])];
+    if (!bin) return undefined;
+    return match[2] === 'f' ? bin.freqHz : bin.levelDb;
+  }
+
+  private readMasterNotchAddress(address: string): unknown {
+    const match = /^\/main\/st\/eq\/(\d+)\/(f|g|q|on)$/.exec(address);
+    if (!match || match[1] === undefined || match[2] === undefined) return undefined;
+    const band = this.masterNotches[Number(match[1]) - 1];
+    if (!band) return undefined;
+    if (match[2] === 'f') return band.frequencyHz;
+    if (match[2] === 'g') return band.gainDb;
+    if (match[2] === 'q') return band.q;
+    return band.enabled ? 1 : 0;
+  }
+
+  private writeMasterNotchAddress(address: string, raw: unknown): boolean {
+    const match = /^\/main\/st\/eq\/(\d+)\/(f|g|q|on)$/.exec(address);
+    if (!match || match[1] === undefined || match[2] === undefined) return false;
+    const band = this.masterNotches[Number(match[1]) - 1];
+    if (!band) return true;
+    if (match[2] === 'f') band.frequencyHz = Number(raw);
+    else if (match[2] === 'g') band.gainDb = Number(raw);
+    else if (match[2] === 'q') band.q = Number(raw);
+    else band.enabled = Number(raw) === 1;
+    return true;
   }
 
   private parseAddress(
@@ -263,4 +353,26 @@ function unwrapOsc(raw: unknown): unknown {
     return (raw as { value: unknown }).value;
   }
   return raw;
+}
+
+function makeFlatRta(): MockRtaBin[] {
+  const bins: MockRtaBin[] = [];
+  const minHz = 40;
+  const maxHz = 16000;
+  for (let i = 0; i < RTA_BIN_COUNT; i += 1) {
+    const t = i / (RTA_BIN_COUNT - 1);
+    bins.push({
+      freqHz: minHz * (maxHz / minHz) ** t,
+      levelDb: -60,
+    });
+  }
+  return bins;
+}
+
+function makeEmptyNotches(): MockNotchBand[] {
+  const bands: MockNotchBand[] = [];
+  for (let i = 0; i < MASTER_NOTCH_COUNT; i += 1) {
+    bands.push({ frequencyHz: 1000, gainDb: 0, q: 1, enabled: false });
+  }
+  return bands;
 }

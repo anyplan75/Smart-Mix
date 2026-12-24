@@ -29,8 +29,10 @@ export interface ConsoleCapabilities {
   busCount: number;
   /** 채널당 EQ 밴드 수 */
   eqBandCount: number;
-  /** 내장 피드백 억제기(AFS2 등)가 있는지 */
+  /** 내장 피드백 억제기(AFS2 등)가 있는지. 화면이 쓰는 이름입니다 */
   hasFeedbackSuppressor: boolean;
+  /** 내장 자동 되울림 억제기가 있는지. hasFeedbackSuppressor 와 같은 뜻입니다 */
+  hasBuiltInAfs: boolean;
 }
 
 /** EQ 한 밴드의 현재 값 */

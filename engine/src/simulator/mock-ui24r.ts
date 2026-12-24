@@ -147,6 +147,13 @@ export class MockUi24r {
 
   private readPath(path: string): string | undefined {
     if (this.extras.has(path)) return this.extras.get(path);
+    if (path.startsWith('afs.') || path.startsWith('m.afs.')) {
+      if (path.endsWith('.on')) return '0';
+      if (path.endsWith('.gain')) return '0';
+      if (path.endsWith('.q')) return '8';
+      if (path.endsWith('.freq')) return '1000';
+      return '0';
+    }
     const detail = parseUiDetailPath(path);
     if (detail) {
       const channel = this.state.channels[detail.channelId];

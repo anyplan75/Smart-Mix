@@ -32,6 +32,16 @@ import {
 import { SnapshotStore, UNDO_DEADLINE_MS } from './core/snapshot.js';
 import { MockUi24r, MOCK_UI24R_PORT } from './simulator/mock-ui24r.js';
 import { MockXr16 } from './simulator/mock-xr16.js';
+import {
+  DEFAULT_HOLD_MS,
+  DEFAULT_MAX_LIVE_CUT_DB,
+  FEEDBACK_MODE_LIVE_PROTECT,
+  FEEDBACK_MODE_OFF,
+  FEEDBACK_MODE_SOUNDCHECK,
+  FeedbackEngine,
+  type RtaFrame,
+} from './style/feedback.js';
+import { markManualOverride as markOverride } from './core/safety-guard.js';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -378,6 +388,228 @@ describe('스타일 엔진', () => {
     assert.deepEqual(names, ['찬양팀', '설교', '기도회', '영상 상영']);
   });
 });
+
+describe('되울림 방지 엔진', () => {
+  it('모드를 끄기·사운드체크·공연 보호로 바꾼다', () => {
+    const engine = new FeedbackEngine({ capabilities: createDefaultConsoleState('XR16').capabilities });
+    assert.equal(engine.getMode(), FEEDBACK_MODE_OFF);
+    engine.setMode(FEEDBACK_MODE_SOUNDCHECK);
+    assert.equal(engine.getMode(), FEEDBACK_MODE_SOUNDCHECK);
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    assert.equal(engine.getMode(), FEEDBACK_MODE_LIVE_PROTECT);
+    engine.setMode(FEEDBACK_MODE_OFF);
+    assert.equal(engine.getMode(), FEEDBACK_MODE_OFF);
+    assert.equal(DEFAULT_HOLD_MS, 400);
+    assert.equal(DEFAULT_MAX_LIVE_CUT_DB, -6);
+  });
+
+  it('공연 보호는 3중 조건이 모두 맞을 때만 필터를 건다', async () => {
+    const engine = new FeedbackEngine({
+      capabilities: createDefaultConsoleState('XR16').capabilities,
+      holdMs: 400,
+    });
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+
+    await engine.ingest(flatFrame(0));
+    await engine.ingest(wideFrame(50, 2500, -10));
+    const wide = await engine.ingest(wideFrame(500, 2500, -10));
+    assert.equal(wide, null);
+
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    await engine.ingest(peakFrame(10, 2500, -12));
+    const noRise = await engine.ingest(peakFrame(500, 2500, -12));
+    assert.equal(noRise, null);
+
+    engine.setMode(FEEDBACK_MODE_OFF);
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    await engine.ingest(flatFrame(0));
+    await engine.ingest(peakFrame(40, 2500, -8));
+    const tooShort = await engine.ingest(peakFrame(200, 2500, -8));
+    assert.equal(tooShort, null);
+
+    await engine.ingest(peakFrame(460, 2500, -8));
+    const applied = engine.getLiveFilters();
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0]?.kind, 'live');
+    assert.ok(Math.abs((applied[0]?.freqHz ?? 0) - 2500) < 1);
+  });
+
+  it('실시간 필터는 기본 -6dB보다 더 깎지 않는다', async () => {
+    const engine = new FeedbackEngine({ capabilities: createDefaultConsoleState('XR16').capabilities });
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    await engine.ingest(flatFrame(0));
+    await engine.ingest(peakFrame(20, 1800, -6));
+    await engine.ingest(peakFrame(450, 1800, -6));
+    const live = engine.getLiveFilters()[0];
+    assert.ok(live);
+    assert.ok((live?.gainDb ?? -99) >= -6);
+    engine.setMaxLiveCutDb(-3);
+    assert.equal(engine.getMaxLiveCutDb(), -3);
+  });
+
+  it('실시간 필터만 지우고, 직전 필터 하나만 취소한다', async () => {
+    const engine = new FeedbackEngine({ capabilities: createDefaultConsoleState('XR16').capabilities });
+    engine.setMode(FEEDBACK_MODE_SOUNDCHECK);
+    await engine.ingest(flatFrame(0));
+    await engine.ingest(peakFrame(100, 1200, -8));
+    assert.equal(engine.getFixedFilters().length, 1);
+
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    await engine.ingest(flatFrame(200));
+    await engine.ingest(peakFrame(240, 2500, -7));
+    await engine.ingest(peakFrame(700, 2500, -7));
+    assert.equal(engine.getLiveFilters().length, 1);
+
+    await engine.resetLiveFilters();
+    assert.equal(engine.getLiveFilters().length, 0);
+    assert.equal(engine.getFixedFilters().length, 1);
+
+    const undone = await engine.undoLastFilter();
+    assert.equal(undone?.kind, 'fixed');
+    assert.equal(engine.getFixedFilters().length, 0);
+  });
+
+  it('Ui24R은 AFS2 경로, XR16은 EQ 노치 경로를 고른다', () => {
+    const xr = new FeedbackEngine({ capabilities: createDefaultConsoleState('XR16').capabilities });
+    const ui = new FeedbackEngine({ capabilities: createDefaultConsoleState('UI24R').capabilities });
+    const x32 = new FeedbackEngine({ capabilities: createDefaultConsoleState('X32').capabilities });
+    assert.equal(xr.getApplyPath(), 'eq-notch');
+    assert.equal(x32.getApplyPath(), 'eq-notch');
+    assert.equal(ui.getApplyPath(), 'afs2');
+  });
+
+  it('잠긴 채널에는 노치를 걸지 않는다', async () => {
+    const state = createDefaultConsoleState('XR16');
+    const ch = state.channels.ch01;
+    assert.ok(ch);
+    ch.recallSafe = true;
+    const engine = new FeedbackEngine({
+      capabilities: state.capabilities,
+      targetChannelId: 'ch01',
+    });
+    engine.rememberState(state);
+    engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+    await engine.ingest(flatFrame(0));
+    await engine.ingest(peakFrame(20, 2500, -8));
+    const skipped = await engine.ingest(peakFrame(450, 2500, -8));
+    assert.equal(skipped, null);
+    assert.equal(engine.getLiveFilters().length, 0);
+
+    ch.recallSafe = false;
+    markOverride(ch);
+    engine.rememberState(state);
+    const held = await engine.ingest(peakFrame(900, 2500, -8));
+    assert.equal(held, null);
+  });
+
+  it('가상 XR16에 되울림을 넣으면 마스터 노치가 걸린다', async () => {
+    const mock = new MockXr16({ port: 11028 });
+    const adapter = new Xr16Adapter({ port: 11028, timeoutMs: 2000 });
+    await mock.start();
+    try {
+      await adapter.connect();
+      mock.injectFeedback(2500, -8);
+      const spectrum = await adapter.readRtaSpectrum();
+      const peak = spectrum.reduce((best, bin) => (bin.levelDb > best.levelDb ? bin : best), spectrum[0]!);
+      assert.ok(Math.abs(peak.freqHz - 2500) < 1);
+
+      const engine = new FeedbackEngine({
+        capabilities: createDefaultConsoleState('XR16').capabilities,
+        adapter,
+      });
+      engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+      await engine.ingest({ timestamp: 0, bins: mock.getRtaSpectrum().map((bin) => ({ ...bin, levelDb: -60 })) });
+      await engine.ingest({ timestamp: 30, bins: mock.getRtaSpectrum() });
+      const applied = await engine.ingest({ timestamp: 450, bins: mock.getRtaSpectrum() });
+      assert.ok(applied);
+      const notch = await adapter.readMasterNotch(0);
+      assert.equal(notch.enabled, true);
+      assert.ok(Math.abs(notch.frequencyHz - 2500) < 2);
+      assert.ok(notch.gainDb >= -6);
+    } finally {
+      await adapter.disconnect();
+      await mock.stop();
+    }
+  });
+
+  it('가상 Ui24R에서 AFS2 고정·실시간 필터를 제어한다', async () => {
+    const mock = new MockUi24r({ port: 18081 });
+    const adapter = new UiSeriesAdapter({ port: 18081, timeoutMs: 2000 });
+    await mock.start();
+    try {
+      await adapter.connect();
+      const engine = new FeedbackEngine({
+        capabilities: createDefaultConsoleState('UI24R').capabilities,
+        adapter,
+      });
+      engine.setMode(FEEDBACK_MODE_SOUNDCHECK);
+      await engine.ingest(flatFrame(0));
+      const fixed = await engine.ingest(peakFrame(120, 2500, -8));
+      assert.equal(fixed?.path, 'afs2');
+      const stored = await adapter.readAfs2Filter('fixed', 0);
+      assert.equal(stored.enabled, true);
+      assert.ok(Math.abs(stored.freqHz - 2500) < 2);
+
+      engine.setMode(FEEDBACK_MODE_LIVE_PROTECT);
+      await engine.ingest(flatFrame(200));
+      await engine.ingest(peakFrame(230, 3100, -7));
+      await engine.ingest(peakFrame(700, 3100, -7));
+      const live = await adapter.readAfs2Filter('live', 0);
+      assert.equal(live.enabled, true);
+
+      await engine.resetLiveFilters();
+      const liveAfter = await adapter.readAfs2Filter('live', 0);
+      const fixedAfter = await adapter.readAfs2Filter('fixed', 0);
+      assert.equal(liveAfter.enabled, false);
+      assert.equal(fixedAfter.enabled, true);
+    } finally {
+      await adapter.disconnect();
+      await mock.stop();
+    }
+  });
+});
+
+function flatFrame(timestamp: number): RtaFrame {
+  return { timestamp, bins: makeBins() };
+}
+
+function peakFrame(timestamp: number, freqHz: number, levelDb: number): RtaFrame {
+  const bins = makeBins();
+  let nearest = 0;
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < bins.length; i += 1) {
+    const distance = Math.abs((bins[i]?.freqHz ?? 0) - freqHz);
+    if (distance < best) {
+      best = distance;
+      nearest = i;
+    }
+  }
+  const bin = bins[nearest];
+  if (bin) {
+    bin.freqHz = freqHz;
+    bin.levelDb = levelDb;
+  }
+  return { timestamp, bins };
+}
+
+function wideFrame(timestamp: number, freqHz: number, levelDb: number): RtaFrame {
+  const frame = peakFrame(timestamp, freqHz, levelDb);
+  const index = frame.bins.findIndex((bin) => Math.abs(bin.freqHz - freqHz) < 1);
+  for (const offset of [-2, -1, 1, 2]) {
+    const bin = frame.bins[index + offset];
+    if (bin) bin.levelDb = levelDb - 1;
+  }
+  return frame;
+}
+
+function makeBins(): Array<{ freqHz: number; levelDb: number }> {
+  const bins: Array<{ freqHz: number; levelDb: number }> = [];
+  for (let i = 0; i < 31; i += 1) {
+    const t = i / 30;
+    bins.push({ freqHz: 40 * (16000 / 40) ** t, levelDb: -60 });
+  }
+  return bins;
+}
 
 describe('지연', () => {
   it('XR16 응답이 늦어도 다시 읽는다', async () => {

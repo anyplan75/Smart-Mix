@@ -58,4 +58,18 @@ export class MockXr16 {
   setError(enabled: boolean): void {
     this.mixer.setError(enabled);
   }
+
+  /** 시험용 가상 RTA 스펙트럼 */
+  getRtaSpectrum() {
+    return this.mixer.getRtaSpectrum();
+  }
+
+  /** 특정 주파수에 인위적인 되울림 봉우리를 만듭니다 */
+  injectFeedback(freqHz: number, levelDb: number): void {
+    this.mixer.injectFeedback(freqHz, levelDb);
+  }
+
+  getMasterNotch(slot: number) {
+    return this.mixer.getMasterNotch(slot);
+  }
 }

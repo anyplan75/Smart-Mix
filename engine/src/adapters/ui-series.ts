@@ -281,6 +281,92 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     return this.enqueueIo(() => this.readAfs2Now());
   }
 
+  /** AFS2 고정(Fixed) 또는 실시간(Live) 필터 한 칸을 넣고 다시 읽습니다 */
+  async setAfs2Filter(
+    kind: 'fixed' | 'live',
+    slot: number,
+    filter: { freqHz: number; gainDb: number; q: number; enabled: boolean },
+  ): Promise<void> {
+    return this.enqueueIo(() => this.writeAfs2FilterNow(kind, slot, filter));
+  }
+
+  async readAfs2Filter(
+    kind: 'fixed' | 'live',
+    slot: number,
+  ): Promise<{ freqHz: number; gainDb: number; q: number; enabled: boolean }> {
+    return this.enqueueIo(() => this.readAfs2FilterNow(kind, slot));
+  }
+
+  /** 실시간 필터만 지웁니다. 고정 필터는 그대로 둡니다 */
+  async clearAfs2LiveFilters(): Promise<void> {
+    return this.enqueueIo(() => this.clearAfs2LiveNow());
+  }
+
+  private async writeAfs2FilterNow(
+    kind: 'fixed' | 'live',
+    slot: number,
+    filter: { freqHz: number; gainDb: number; q: number; enabled: boolean },
+  ): Promise<void> {
+    this.ensureConnected();
+    const base = `afs.${kind}.${slot}`;
+    await this.writeAfsValue(`${base}.freq`, String(filter.freqHz));
+    await this.writeAfsValue(`${base}.gain`, String(filter.gainDb));
+    await this.writeAfsValue(`${base}.q`, String(filter.q));
+    await this.writeAfsValue(`${base}.on`, filter.enabled ? '1' : '0');
+    const actual = await this.readAfs2FilterNow(kind, slot);
+    if (
+      Math.abs(actual.freqHz - filter.freqHz) > 2 ||
+      Math.abs(actual.gainDb - filter.gainDb) > 0.4 ||
+      actual.enabled !== filter.enabled
+    ) {
+      throw new Error(`AFS2 ${kind} 필터 재확인에 실패했습니다: ${slot}`);
+    }
+  }
+
+  private async readAfs2FilterNow(
+    kind: 'fixed' | 'live',
+    slot: number,
+  ): Promise<{ freqHz: number; gainDb: number; q: number; enabled: boolean }> {
+    this.ensureConnected();
+    const base = `afs.${kind}.${slot}`;
+    const freq = await this.readAfsValue(`${base}.freq`, '1000');
+    const gain = await this.readAfsValue(`${base}.gain`, '0');
+    const q = await this.readAfsValue(`${base}.q`, '1');
+    const on = await this.readAfsValue(`${base}.on`, '0');
+    return {
+      freqHz: Number(freq),
+      gainDb: Number(gain),
+      q: Number(q),
+      enabled: Number(on) === 1,
+    };
+  }
+
+  private async clearAfs2LiveNow(): Promise<void> {
+    this.ensureConnected();
+    for (let slot = 0; slot < 8; slot += 1) {
+      await this.writeAfsValue(`afs.live.${slot}.on`, '0');
+      await this.writeAfsValue(`afs.live.${slot}.gain`, '0');
+    }
+  }
+
+  private async writeAfsValue(path: string, value: string): Promise<void> {
+    this.cache.delete(path);
+    const pending = this.waitForPath(path);
+    this.sendRaw(`SETD^${path}^${value}`);
+    await pending;
+  }
+
+  private async readAfsValue(path: string, fallback: string): Promise<string> {
+    this.cache.delete(path);
+    const pending = this.waitForPath(path);
+    this.sendRaw(`GET^${path}`);
+    try {
+      return await pending;
+    } catch {
+      return fallback;
+    }
+  }
+
   private async readAfs2Now(): Promise<boolean> {
     this.ensureConnected();
     const cached = this.cache.get('afs.enabled');

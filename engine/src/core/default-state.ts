@@ -22,13 +22,13 @@ export function capabilitiesFor(kind: ConsoleKind): ConsoleCapabilities {
   switch (kind) {
     case 'X32':
     case 'M32':
-      return { channelCount: 32, busCount: 16, eqBandCount: 4, hasFeedbackSuppressor: false };
+      return { channelCount: 32, busCount: 16, eqBandCount: 4, hasFeedbackSuppressor: false, hasBuiltInAfs: false };
     case 'XR16':
-      return { channelCount: 16, busCount: 6, eqBandCount: 4, hasFeedbackSuppressor: false };
+      return { channelCount: 16, busCount: 6, eqBandCount: 4, hasFeedbackSuppressor: false, hasBuiltInAfs: false };
     case 'UI24R':
-      return { channelCount: 24, busCount: 10, eqBandCount: 4, hasFeedbackSuppressor: true };
+      return { channelCount: 24, busCount: 10, eqBandCount: 4, hasFeedbackSuppressor: true, hasBuiltInAfs: true };
     case 'UI12':
-      return { channelCount: 12, busCount: 4, eqBandCount: 4, hasFeedbackSuppressor: true };
+      return { channelCount: 12, busCount: 4, eqBandCount: 4, hasFeedbackSuppressor: true, hasBuiltInAfs: true };
   }
 }
 

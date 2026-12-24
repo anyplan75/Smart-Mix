@@ -234,6 +234,75 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     this.requireChannel(channelId).manualOverrideUntil = until;
   }
 
+  /** 콘솔이 보내 주는 실시간 주파수 분석(RTA) 스펙트럼을 읽습니다 */
+  async readRtaSpectrum(): Promise<Array<{ freqHz: number; levelDb: number }>> {
+    return this.enqueueIo(() => this.readRtaNow());
+  }
+
+  private async readRtaNow(): Promise<Array<{ freqHz: number; levelDb: number }>> {
+    this.ensureConnected();
+    const countArgs = await this.query('/rta/count');
+    const count = Math.max(0, Number(countArgs[0] ?? 0));
+    const bins: Array<{ freqHz: number; levelDb: number }> = [];
+    for (let i = 0; i < count; i += 1) {
+      const freq = await this.query(`/rta/${i}/f`);
+      const level = await this.query(`/rta/${i}/l`);
+      bins.push({ freqHz: Number(freq[0]), levelDb: Number(level[0]) });
+    }
+    return bins;
+  }
+
+  /** 마스터 EQ에 좁은 노치를 넣고 다시 읽어 확인합니다 */
+  async setMasterNotch(
+    slot: number,
+    notch: { frequencyHz: number; gainDb: number; q: number; enabled: boolean },
+  ): Promise<void> {
+    return this.enqueueIo(() => this.writeMasterNotchNow(slot, notch));
+  }
+
+  async readMasterNotch(
+    slot: number,
+  ): Promise<{ frequencyHz: number; gainDb: number; q: number; enabled: boolean }> {
+    return this.enqueueIo(() => this.readMasterNotchNow(slot));
+  }
+
+  private async writeMasterNotchNow(
+    slot: number,
+    notch: { frequencyHz: number; gainDb: number; q: number; enabled: boolean },
+  ): Promise<void> {
+    this.ensureConnected();
+    const n = slot + 1;
+    await this.send(`/main/st/eq/${n}/f`, { type: 'float', value: notch.frequencyHz });
+    await this.send(`/main/st/eq/${n}/g`, { type: 'float', value: notch.gainDb });
+    await this.send(`/main/st/eq/${n}/q`, { type: 'float', value: notch.q });
+    await this.send(`/main/st/eq/${n}/on`, notch.enabled ? 1 : 0);
+    const actual = await this.readMasterNotchNow(slot);
+    if (
+      Math.abs(actual.frequencyHz - notch.frequencyHz) > 2 ||
+      Math.abs(actual.gainDb - notch.gainDb) > 0.4 ||
+      actual.enabled !== notch.enabled
+    ) {
+      throw new Error(`마스터 노치 재확인에 실패했습니다: ${slot}`);
+    }
+  }
+
+  private async readMasterNotchNow(
+    slot: number,
+  ): Promise<{ frequencyHz: number; gainDb: number; q: number; enabled: boolean }> {
+    this.ensureConnected();
+    const n = slot + 1;
+    const freq = await this.query(`/main/st/eq/${n}/f`);
+    const gain = await this.query(`/main/st/eq/${n}/g`);
+    const q = await this.query(`/main/st/eq/${n}/q`);
+    const on = await this.query(`/main/st/eq/${n}/on`);
+    return {
+      frequencyHz: Number(freq[0]),
+      gainDb: Number(gain[0]),
+      q: Number(q[0]),
+      enabled: Number(on[0]) === 1,
+    };
+  }
+
   /** 마스터 음소거. 안전장치가 NEED_CONFIRM을 줄 때 씁니다 */
   async setMasterMute(mute: boolean): Promise<void> {
     this.ensureConnected();

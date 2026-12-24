@@ -52,6 +52,15 @@ export {
   DEFAULT_STYLE_IDS,
 } from './style/style-engine.js';
 export type { StyleDocument, StyleCard, StylePlan } from './style/style-engine.js';
+export {
+  FeedbackEngine,
+  FEEDBACK_MODE_OFF,
+  FEEDBACK_MODE_SOUNDCHECK,
+  FEEDBACK_MODE_LIVE_PROTECT,
+  DEFAULT_HOLD_MS,
+  DEFAULT_MAX_LIVE_CUT_DB,
+} from './style/feedback.js';
+export type { FeedbackMode, RtaFrame, AppliedFilter } from './style/feedback.js';
 export { IntercomWsServer, INTERCOM_WS_PORT } from './server/intercom-ws.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
 export { UiRuntime } from './server/ui-runtime.js';
