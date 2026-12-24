@@ -16,14 +16,19 @@ pnpm build
 pnpm typecheck
 pnpm test
 pnpm run test:stage1
+pnpm run dev:engine
+pnpm run dev:ui
 ```
+
+화면을 보려면 터미널 두 개에서 `pnpm run dev:engine`과 `pnpm run dev:ui`를 켭니다.
+엔진 화면 서버는 9101, 화면 개발 서버는 5173입니다.
 
 macOS와 Windows에서 같은 명령을 씁니다. OS 전용 셸 명령(`rm`, `cp` 등)을 스크립트에 넣지 않습니다.
 
 ## 꼭 지킬 것
 
 - 비밀 값은 코드에 넣지 않습니다. 이번 1단계에는 비밀 파일이 없습니다.
-- `engine`이 핵심 제어·분석, `ui`는 화면만. 지금은 가상 콘솔·연결기·안전장치·인터컴 서버까지 있고, 화면은 없습니다.
+- `engine`이 핵심 제어·분석, `ui`는 화면만. 가상 콘솔·연결기·안전장치·인터컴 서버·화면용 서버와 원격 화면 뼈대가 있습니다.
 - 콘솔 값을 바꾼 뒤에는 반드시 다시 읽어 확인합니다.
 - `node_modules/`·`dist/`·`EXE/`는 커밋하지 않습니다.
 - 전역 앱 보호·서버 분리·배포 보안은 `.cursor/rules/app-protection.mdc`(Grok Build Master Rules)를 절대 규칙으로 따른다.

@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/engine.test.js",
-    "test:stage1": "tsc -p tsconfig.json && node dist/test-stage1.js"
+    "test:stage1": "tsc -p tsconfig.json && node dist/test-stage1.js",
+    "dev:ui": "tsc -p tsconfig.json && node dist/server/ui-dev.js"
   },
   "dependencies": {
     "@console-ai-hub/shared": "workspace:*",

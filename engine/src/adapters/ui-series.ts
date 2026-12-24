@@ -156,11 +156,23 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     this.physicalListeners.push(callback);
   }
 
+  /** 역할 표찰은 콘솔이 아니라 엔진이 기억합니다 */
+  setChannelRole(channelId: string, role: string): void {
+    this.requireChannel(channelId).role = role;
+  }
+
+  /** 리콜 세이프(채널 보호 잠금)도 엔진이 기억합니다 */
+  setChannelRecallSafe(channelId: string, recallSafe: boolean): void {
+    this.requireChannel(channelId).recallSafe = recallSafe;
+  }
+
   /** 내장 AFS2(자동 되울림 억제기)를 켜거나 끕니다 */
   async setAfs2Enabled(enabled: boolean): Promise<void> {
     this.ensureConnected();
+    this.cache.delete('afs.enabled');
+    const pending = this.waitForPath('afs.enabled');
     this.sendRaw(`SETD^afs.enabled^${enabled ? 1 : 0}`);
-    const raw = await this.waitForPath('afs.enabled');
+    const raw = await pending;
     if ((Number(raw) === 1) !== enabled) {
       throw new Error('AFS2 켜기/끄기 재확인에 실패했습니다');
     }

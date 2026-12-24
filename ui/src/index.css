@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background: #0f1115;
+  color: #e8edf5;
+}
+
+button,
+[role='button'],
+input[type='range'],
+.fader {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+
+/* 페이더를 손가락으로 움직일 때 화면이 따라 스크롤되지 않게 합니다 */
+.touch-lock,
+input[type='range'],
+.fader {
+  touch-action: none;
+  overscroll-behavior: none;
+}

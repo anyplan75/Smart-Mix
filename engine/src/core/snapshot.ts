@@ -39,6 +39,13 @@ export class SnapshotStore {
     return stored ? cloneConsoleState(stored.state) : undefined;
   }
 
+  /** 저장한 지 제한 시간 안인지 봅니다 */
+  isFresh(id: string, maxAgeMs: number): boolean {
+    const stored = this.snapshots.get(id);
+    if (!stored) return false;
+    return Date.now() - stored.createdAt <= maxAgeMs;
+  }
+
   /**
    * 저장해 둔 페이더·뮤트·게인·HPF·이름을 콘솔에 다시 씁니다.
    * 1초 안에 끝나야 합니다.

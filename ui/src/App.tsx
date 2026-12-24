@@ -1,0 +1,66 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * 원격 제어 화면의 기본 뼈대입니다.
+ */
+
+import { useEffect, useMemo, useState } from 'react';
+import { StatusBar, type ScreenTab } from './StatusBar.js';
+import { ExpertScreen, SetupScreen, SimpleScreen } from './screens.js';
+import { useEngineSocket } from './useEngineSocket.js';
+
+export function App() {
+  const { view, send } = useEngineSocket();
+  const [tab, setTab] = useState<ScreenTab>('simple');
+  const [undoAlive, setUndoAlive] = useState(false);
+
+  const kindLabel = useMemo(() => {
+    if (!view.consoleState) return '콘솔 대기';
+    return view.consoleState.kind;
+  }, [view.consoleState]);
+
+  // 되돌리기는 직전 스냅샷이 생긴 뒤 1초 동안만 켭니다
+  useEffect(() => {
+    if (!view.lastSnapshotId) {
+      setUndoAlive(false);
+      return;
+    }
+    setUndoAlive(true);
+    const timer = window.setTimeout(() => setUndoAlive(false), 1000);
+    return () => window.clearTimeout(timer);
+  }, [view.lastSnapshotId]);
+
+  return (
+    <div className="min-h-screen bg-[#0F1115] text-slate-100">
+      <StatusBar
+        kindLabel={kindLabel}
+        connected={view.connected}
+        offlinePrep={view.offlinePrep || !view.connected}
+        tab={tab}
+        liveLock={view.liveLock}
+        canUndo={undoAlive && Boolean(view.lastSnapshotId)}
+        onTab={setTab}
+        onToggleLock={() => send({ type: 'UI_SET_LIVE_LOCK', enabled: !view.liveLock })}
+        onUndo={() => {
+          if (!view.lastSnapshotId) return;
+          send({
+            type: 'COMMAND_UNDO',
+            timestamp: Date.now(),
+            undoSnapshotId: view.lastSnapshotId,
+          });
+        }}
+      />
+      <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
+        {tab === 'simple' ? <SimpleScreen state={view.consoleState} meters={view.meters} /> : null}
+        {tab === 'expert' ? <ExpertScreen state={view.consoleState} /> : null}
+        {tab === 'setup' ? (
+          <SetupScreen state={view.consoleState} styleId={view.currentStyleId} />
+        ) : null}
+        {view.lastSummary ? (
+          <p className="text-sm text-slate-400">최근 결과: {view.lastSummary}</p>
+        ) : null}
+      </main>
+    </div>
+  );
+}

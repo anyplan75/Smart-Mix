@@ -151,6 +151,11 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     this.requireChannel(channelId).role = role;
   }
 
+  /** 리콜 세이프(채널 보호 잠금)도 엔진이 기억합니다 */
+  setChannelRecallSafe(channelId: string, recallSafe: boolean): void {
+    this.requireChannel(channelId).recallSafe = recallSafe;
+  }
+
   /** 물리 조작 우선권 만료 시각을 엔진이 적어 둡니다 */
   setManualOverrideUntil(channelId: string, until: number | null): void {
     this.requireChannel(channelId).manualOverrideUntil = until;

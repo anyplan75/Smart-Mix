@@ -2,3 +2,6 @@ packages:
   - shared
   - engine
   - ui
+
+allowBuilds:
+  esbuild: true
