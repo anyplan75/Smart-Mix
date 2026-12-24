@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "기기 독립 콘솔 모델, 인터컴 규격, 스타일 규칙 타입",
+  "description": "기기 독립 콘솔 모델, 인터컴 규격, 스타일 규칙, 조명 신호 타입",
   "license": "UNLICENSED",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

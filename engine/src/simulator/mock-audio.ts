@@ -1,0 +1,60 @@
+/**
+ * Copyright (c) 2026 anyplan. All Rights Reserved.
+ * Proprietary and confidential.
+ *
+ * 실제 콘솔 USB 없이 다중 트랙 소리를 만듭니다.
+ * 1번 채널은 70Hz 킥 펄스, 5번 채널은 건반 음계가 올라갔다 내려갑니다.
+ */
+
+export const MOCK_AUDIO_SAMPLE_RATE = 48000;
+export const MOCK_AUDIO_CHANNELS = 8;
+/** 가상 장치를 고를 때 쓰는 이름. 실제 USB 장치가 아니어도 분석을 시험할 수 있습니다 */
+export const MOCK_AUDIO_DEVICE_ID = 'mock-audio';
+
+/** 건반이 차례로 내는 음. 올라간 뒤 다시 내려갑니다 */
+export const KEYBOARD_SCALE_HZ = [261.63, 293.66, 329.63, 349.23, 392.0, 349.23, 329.63, 293.66];
+
+const KICK_HZ = 70;
+const KICK_PERIOD_SEC = 0.5;
+const KICK_LENGTH_SEC = 0.12;
+const NOTE_LENGTH_SEC = 0.35;
+
+export class MockAudioDevice {
+  readonly sampleRate = MOCK_AUDIO_SAMPLE_RATE;
+  readonly channelCount = MOCK_AUDIO_CHANNELS;
+  private cursor = 0;
+
+  /** 지금까지 만든 샘플 위치 */
+  get position(): number {
+    return this.cursor;
+  }
+
+  /** 채널마다 frameCount개의 샘플을 만듭니다. 값은 -1~1 */
+  read(frameCount: number): Float32Array[] {
+    const channels = Array.from({ length: this.channelCount }, () => new Float32Array(frameCount));
+    for (let i = 0; i < frameCount; i += 1) {
+      const time = (this.cursor + i) / this.sampleRate;
+      channels[0]![i] = kickSample(time);
+      channels[4]![i] = keyboardSample(time);
+    }
+    this.cursor += frameCount;
+    return channels;
+  }
+
+  reset(): void {
+    this.cursor = 0;
+  }
+}
+
+function kickSample(time: number): number {
+  const phase = time % KICK_PERIOD_SEC;
+  if (phase > KICK_LENGTH_SEC) return 0;
+  const decay = Math.exp(-phase * 28);
+  return Math.sin(2 * Math.PI * KICK_HZ * time) * decay * 0.9;
+}
+
+function keyboardSample(time: number): number {
+  const index = Math.floor(time / NOTE_LENGTH_SEC) % KEYBOARD_SCALE_HZ.length;
+  const hz = KEYBOARD_SCALE_HZ[index] ?? 261.63;
+  return Math.sin(2 * Math.PI * hz * time) * 0.45;
+}

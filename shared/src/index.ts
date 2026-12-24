@@ -48,3 +48,18 @@ export type {
 } from './types/style-model.js';
 
 export { DEFAULT_ROLE_LABELS, LIVE_STYLE_CARDS, LIVE_ROLE_OPTIONS } from './types/style-model.js';
+
+export type {
+  LightPulseMessage,
+  LightColorShiftMessage,
+  LightPresetTriggerMessage,
+  LightSyncStateMessage,
+  LightMessage,
+  FreqBandCondition,
+  PitchCondition,
+  CompositeCondition,
+  AudioLightCondition,
+  AudioLightRule,
+} from './types/light-proto.js';
+
+export { clampUnit } from './types/light-proto.js';

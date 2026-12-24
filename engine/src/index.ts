@@ -85,6 +85,25 @@ export { CONFIRM_TTL_MS } from './core/stage1-engine.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
 export { STATIC_HTTP_PORT } from './server/static-host.js';
 export { UiRuntime } from './server/ui-runtime.js';
+export {
+  MockAudioDevice,
+  MOCK_AUDIO_SAMPLE_RATE,
+  MOCK_AUDIO_DEVICE_ID,
+  KEYBOARD_SCALE_HZ,
+} from './simulator/mock-audio.js';
+export {
+  listAudioDevices,
+  openAudioStream,
+  createAnalysisWorker,
+  bandEnergyDb,
+  detectPitchHz,
+  followEnvelope,
+  analyzeChannel,
+  LightRuleEvaluator,
+  ANALYSIS_FRAME_SIZE,
+  ANALYSIS_SAMPLE_RATE,
+} from './audio/multitrack-analyzer.js';
+export type { AudioChannelStream, AudioDeviceInfo, ChannelAnalysis } from './audio/multitrack-analyzer.js';
 
 /** 엔진이 들고 있을 최소 상태 */
 export interface EngineSkeletonState {

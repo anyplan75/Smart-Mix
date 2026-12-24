@@ -52,7 +52,21 @@ import { parseOfflineRule } from './ai/offline-rule.js';
 import { CommandRouter } from './ai/command-router.js';
 import { IntercomWsServer, acceptIntercomCommand } from './server/intercom-ws.js';
 import WebSocket from 'ws';
-import type { CommandAckMessage, CommandResultMessage } from '@console-ai-hub/shared';
+import type { AudioLightRule, CommandAckMessage, CommandResultMessage, LightPulseMessage } from '@console-ai-hub/shared';
+import { clampUnit } from '@console-ai-hub/shared';
+import {
+  ANALYSIS_FRAME_SIZE,
+  ANALYSIS_SAMPLE_RATE,
+  LightRuleEvaluator,
+  createAnalysisWorker,
+  analyzeChannel,
+  bandEnergyDb,
+  detectPitchHz,
+  followEnvelope,
+  listAudioDevices,
+  openAudioStream,
+} from './audio/multitrack-analyzer.js';
+import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from './simulator/mock-audio.js';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -951,6 +965,121 @@ describe('오프라인 규칙과 자동 전환', () => {
       await engine.stop();
       await mock.stop();
     }
+  });
+});
+
+describe('조명용 오디오 분석', () => {
+  it('조명 신호 값은 0과 1 사이로 자른다', () => {
+    const pulse: LightPulseMessage = {
+      type: 'LIGHT_PULSE',
+      ruleId: 'kick',
+      intensity: clampUnit(1.4),
+      durationMs: 120,
+    };
+    assert.equal(pulse.intensity, 1);
+    assert.equal(clampUnit(-0.2), 0);
+  });
+
+  it('가상 킥은 60~90Hz 에너지가 다른 대역보다 크다', () => {
+    const mock = new MockAudioDevice();
+    // 킥이 울리는 첫 구간을 봅니다
+    const frame = mock.read(ANALYSIS_FRAME_SIZE)[0]!;
+    const kickBand = bandEnergyDb(frame, ANALYSIS_SAMPLE_RATE, 60, 90);
+    const otherBand = bandEnergyDb(frame, ANALYSIS_SAMPLE_RATE, 1000, 2000);
+    assert.ok(kickBand > otherBand + 10, `킥 ${kickBand} / 다른 대역 ${otherBand}`);
+  });
+
+  it('가상 건반 음높낮이를 읽는다', () => {
+    const mock = new MockAudioDevice();
+    // 첫 음 도(261.63Hz)가 충분히 이어진 뒤를 봅니다
+    mock.read(ANALYSIS_SAMPLE_RATE / 10);
+    const frame = mock.read(ANALYSIS_FRAME_SIZE)[4]!;
+    const pitch = detectPitchHz(frame, ANALYSIS_SAMPLE_RATE);
+    assert.ok(Math.abs(pitch - 261.63) < 12, `읽은 음높낮이 ${pitch}`);
+  });
+
+  it('attack과 release가 신호를 바로 튀지 않게 한다', () => {
+    const state = { value: 0 };
+    const risen = followEnvelope(state, 1, 20, 80, 200);
+    assert.ok(risen > 0 && risen < 1, `올라간 값 ${risen}`);
+    const fallen = followEnvelope(state, 0, 20, 80, 200);
+    assert.ok(fallen > 0 && fallen < risen, `내려간 값 ${fallen}`);
+  });
+
+  it('장치 목록 조회는 예외 없이 끝난다', async () => {
+    const devices = await listAudioDevices();
+    assert.ok(Array.isArray(devices));
+  });
+
+  it('가상 장치를 열면 채널별 스트림을 받는다', async () => {
+    const stream = await openAudioStream(MOCK_AUDIO_DEVICE_ID);
+    try {
+      assert.equal(stream.source, 'mock');
+      assert.equal(stream.channelCount, 8);
+      const channels = stream.read(ANALYSIS_FRAME_SIZE);
+      assert.equal(channels.length, 8);
+      const kickBand = bandEnergyDb(channels[0]!, ANALYSIS_SAMPLE_RATE, 60, 90);
+      const otherBand = bandEnergyDb(channels[0]!, ANALYSIS_SAMPLE_RATE, 1000, 2000);
+      assert.ok(kickBand > otherBand + 10);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('없는 실제 장치를 열어도 예외 없이 끝난다', async () => {
+    const stream = await openAudioStream('없는-장치');
+    try {
+      assert.equal(stream.source, 'unavailable');
+      assert.deepEqual(stream.read(ANALYSIS_FRAME_SIZE), []);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('작업 스레드에서도 킥 대역을 계산한다', async () => {
+    const mock = new MockAudioDevice();
+    const frame = mock.read(ANALYSIS_FRAME_SIZE)[0]!;
+    const worker = createAnalysisWorker();
+    try {
+      const result = await new Promise<{ bandDb: number; pitchHz: number }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('작업 스레드 응답이 없습니다')), 2000);
+        worker.once('message', (message: { bandDb: number; pitchHz: number }) => {
+          clearTimeout(timer);
+          resolve(message);
+        });
+        worker.once('error', reject);
+        worker.postMessage({
+          samples: Array.from(frame),
+          sampleRate: ANALYSIS_SAMPLE_RATE,
+          lowHz: 60,
+          highHz: 90,
+        });
+      });
+      assert.ok(result.bandDb > -40, `작업 스레드 킥 에너지 ${result.bandDb}`);
+    } finally {
+      await worker.terminate();
+    }
+  });
+
+  it('킥 규칙이 조명 펄스 신호를 계산한다', () => {
+    const mock = new MockAudioDevice();
+    const frames = mock.read(ANALYSIS_FRAME_SIZE);
+    const envelope = { value: 0 };
+    const kick = analyzeChannel(1, frames[0]!, ANALYSIS_SAMPLE_RATE, { lowHz: 60, highHz: 90 }, envelope, 20, 80);
+    const rule: AudioLightRule = {
+      id: 'kick-pulse',
+      condition: { kind: 'FREQ_BAND', channel: 1, lowHz: 60, highHz: 90, thresholdDb: -40 },
+      attackMs: 20,
+      releaseMs: 80,
+      cooldownMs: 100,
+      output: 'LIGHT_PULSE',
+      durationMs: 120,
+    };
+    const started = Date.now();
+    const messages = new LightRuleEvaluator().evaluate([rule], [kick], 1000, true);
+    assert.ok(Date.now() - started < 30);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_PULSE'), true);
+    assert.equal(messages.some((item) => item.type === 'LIGHT_SYNC_STATE'), true);
   });
 });
 
