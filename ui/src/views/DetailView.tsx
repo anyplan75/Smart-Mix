@@ -7,7 +7,7 @@
  * 화면이 자동으로 바뀝니다.
  */
 
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { ChannelState, ConsoleState, EqBandState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
 
@@ -242,6 +242,24 @@ function EqPanel({
   const bands = localEq ?? channel.eq;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragBand = useRef<number | null>(null);
+  const [size, setSize] = useState({ width: 800, height: 280 });
+  const plot = plotArea(size);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const update = () => {
+      const rect = svg.getBoundingClientRect();
+      setSize({
+        width: Math.max(320, Math.round(rect.width)),
+        height: Math.max(240, Math.round(rect.height)),
+      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, []);
 
   const commitBand = (bandIndex: number, next: EqBandState) => {
     sendDetail(send, channel.channelId, { kind: 'eq', band: bandIndex, field: 'frequencyHz' }, next.frequencyHz);
@@ -249,16 +267,22 @@ function EqPanel({
     sendDetail(send, channel.channelId, { kind: 'eq', band: bandIndex, field: 'q' }, next.q);
   };
 
+  const pointerInPlot = (event: ReactPointerEvent<SVGSVGElement> | React.WheelEvent<SVGSVGElement>) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+  };
+
   const onPointer = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled) return;
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width) * 100;
-    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    const point = pointerInPlot(event);
+    if (!point) return;
     if (event.type === 'pointerdown') {
-      const nearest = nearestBand(bands, x, y);
-      dragBand.current = nearest;
+      dragBand.current = nearestBand(bands, point.x, point.y, plot);
       event.currentTarget.setPointerCapture(event.pointerId);
     }
     if (dragBand.current === null) return;
@@ -266,8 +290,8 @@ function EqPanel({
       index === dragBand.current
         ? {
             ...band,
-            frequencyHz: clamp(xToHz(x), EQ_MIN_HZ, EQ_MAX_HZ),
-            gainDb: clamp(yToDb(y), EQ_MIN_DB, EQ_MAX_DB),
+            frequencyHz: clamp(xToHz(point.x, plot), EQ_MIN_HZ, EQ_MAX_HZ),
+            gainDb: clamp(yToDb(point.y, plot), EQ_MIN_DB, EQ_MAX_DB),
           }
         : band,
     );
@@ -284,27 +308,27 @@ function EqPanel({
   const onWheel = (event: React.WheelEvent<SVGSVGElement>) => {
     if (disabled) return;
     event.preventDefault();
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width) * 100;
-    const y = ((event.clientY - rect.top) / rect.height) * 100;
-    const index = nearestBand(bands, x, y);
+    const point = pointerInPlot(event);
+    if (!point) return;
+    const index = nearestBand(bands, point.x, point.y, plot);
     const current = bands[index];
     if (!current) return;
     const nextQ = clamp(current.q + (event.deltaY > 0 ? -0.2 : 0.2), EQ_MIN_Q, EQ_MAX_Q);
     sendDetail(send, channel.channelId, { kind: 'eq', band: index, field: 'q' }, nextQ);
   };
 
+  const freqTicks = [20, 100, 1000, 10000, 20000];
+  const gainTicks = [15, 0, -15];
+
   return (
     <div data-testid="panel-eq">
       <p className="text-sm text-slate-400">
-        점을 끌어 주파수와 증폭을 바꾸고, 휠이나 아래 폭(Q) 막대로 폭을 바꿉니다.
+        점을 좌우로 끌면 주파수, 위아래로 끌면 증폭이 바뀝니다. 폭(Q)은 휠이나 아래 막대로 바꿉니다.
       </p>
       <svg
         ref={svgRef}
-        viewBox="0 0 100 100"
-        className="eq-graph touch-lock mt-3 h-56 w-full rounded-lg bg-[#0F1115]"
+        viewBox={`0 0 ${size.width} ${size.height}`}
+        className="eq-graph touch-lock mt-3 w-full rounded-lg bg-[#0F1115]"
         data-testid="eq-graph"
         onPointerDown={onPointer}
         onPointerMove={(event) => {
@@ -315,19 +339,55 @@ function EqPanel({
         onPointerCancel={onPointer}
         onWheel={onWheel}
       >
-        <line x1="0" y1="50" x2="100" y2="50" stroke="#334155" strokeWidth="0.4" />
-        <path d={eqCurvePath(bands)} fill="none" stroke="#22d3ee" strokeWidth="1.2" />
-        {bands.map((band, index) => (
-          <circle
-            key={index}
-            cx={hzToX(band.frequencyHz)}
-            cy={dbToY(band.gainDb)}
-            r="3.2"
-            fill={band.enabled ? '#fbbf24' : '#64748b'}
-            stroke="#0f1115"
-            strokeWidth="0.6"
-          />
-        ))}
+        {gainTicks.map((db) => {
+          const y = dbToY(db, plot);
+          return (
+            <g key={`g-${db}`}>
+              <line x1={plot.left} y1={y} x2={plot.left + plot.width} y2={y} stroke="#334155" strokeWidth="1" />
+              <text x={plot.left - 8} y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="12">
+                {db > 0 ? `+${db}` : db} dB
+              </text>
+            </g>
+          );
+        })}
+        {freqTicks.map((hz) => {
+          const x = hzToX(hz, plot);
+          return (
+            <g key={`f-${hz}`}>
+              <line x1={x} y1={plot.top} x2={x} y2={plot.top + plot.height} stroke="#1e293b" strokeWidth="1" />
+              <text x={x} y={plot.top + plot.height + 20} textAnchor="middle" fill="#94a3b8" fontSize="12">
+                {hz >= 1000 ? `${hz / 1000}k` : hz}
+              </text>
+            </g>
+          );
+        })}
+        <text x={8} y={14} fill="#64748b" fontSize="12">
+          증폭
+        </text>
+        <text x={size.width - 8} y={size.height - 6} textAnchor="end" fill="#64748b" fontSize="12">
+          주파수
+        </text>
+        <path d={eqCurvePath(bands, plot)} fill="none" stroke="#22d3ee" strokeWidth="3" />
+        {bands.map((band, index) => {
+          const cx = hzToX(band.frequencyHz, plot);
+          const cy = dbToY(band.gainDb, plot);
+          return (
+            <g key={index}>
+              <circle cx={cx} cy={cy} r="22" fill="transparent" />
+              <circle
+                cx={cx}
+                cy={cy}
+                r="11"
+                fill={band.enabled ? '#fbbf24' : '#64748b'}
+                stroke="#0f1115"
+                strokeWidth="2"
+              />
+              <text x={cx} y={cy - 16} textAnchor="middle" fill="#fde68a" fontSize="12">
+                {index + 1}
+              </text>
+            </g>
+          );
+        })}
       </svg>
       <div className="mt-3 grid gap-3">
         {bands.map((band, index) => (
@@ -671,32 +731,56 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function hzToX(hz: number): number {
+interface EqPlotArea {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function plotArea(size: { width: number; height: number }): EqPlotArea {
+  const left = 52;
+  const top = 22;
+  const right = 18;
+  const bottom = 34;
+  return {
+    left,
+    top,
+    width: Math.max(40, size.width - left - right),
+    height: Math.max(40, size.height - top - bottom),
+  };
+}
+
+function hzToX(hz: number, plot: EqPlotArea): number {
   const min = Math.log10(EQ_MIN_HZ);
   const max = Math.log10(EQ_MAX_HZ);
-  return ((Math.log10(clamp(hz, EQ_MIN_HZ, EQ_MAX_HZ)) - min) / (max - min)) * 100;
+  const ratio = (Math.log10(clamp(hz, EQ_MIN_HZ, EQ_MAX_HZ)) - min) / (max - min);
+  return plot.left + ratio * plot.width;
 }
 
-function xToHz(x: number): number {
+function xToHz(x: number, plot: EqPlotArea): number {
   const min = Math.log10(EQ_MIN_HZ);
   const max = Math.log10(EQ_MAX_HZ);
-  return 10 ** (min + (clamp(x, 0, 100) / 100) * (max - min));
+  const ratio = clamp((x - plot.left) / plot.width, 0, 1);
+  return 10 ** (min + ratio * (max - min));
 }
 
-function dbToY(db: number): number {
-  return ((EQ_MAX_DB - clamp(db, EQ_MIN_DB, EQ_MAX_DB)) / (EQ_MAX_DB - EQ_MIN_DB)) * 100;
+function dbToY(db: number, plot: EqPlotArea): number {
+  const ratio = (EQ_MAX_DB - clamp(db, EQ_MIN_DB, EQ_MAX_DB)) / (EQ_MAX_DB - EQ_MIN_DB);
+  return plot.top + ratio * plot.height;
 }
 
-function yToDb(y: number): number {
-  return EQ_MAX_DB - (clamp(y, 0, 100) / 100) * (EQ_MAX_DB - EQ_MIN_DB);
+function yToDb(y: number, plot: EqPlotArea): number {
+  const ratio = clamp((y - plot.top) / plot.height, 0, 1);
+  return EQ_MAX_DB - ratio * (EQ_MAX_DB - EQ_MIN_DB);
 }
 
-function nearestBand(bands: EqBandState[], x: number, y: number): number {
+function nearestBand(bands: EqBandState[], x: number, y: number, plot: EqPlotArea): number {
   let best = 0;
   let bestDist = Number.POSITIVE_INFINITY;
   bands.forEach((band, index) => {
-    const dx = hzToX(band.frequencyHz) - x;
-    const dy = dbToY(band.gainDb) - y;
+    const dx = hzToX(band.frequencyHz, plot) - x;
+    const dy = dbToY(band.gainDb, plot) - y;
     const dist = dx * dx + dy * dy;
     if (dist < bestDist) {
       bestDist = dist;
@@ -707,10 +791,12 @@ function nearestBand(bands: EqBandState[], x: number, y: number): number {
 }
 
 /** 각 밴드의 종 모양을 더해 대략적인 주파수 응답 곡선을 그립니다 */
-function eqCurvePath(bands: EqBandState[]): string {
+function eqCurvePath(bands: EqBandState[], plot: EqPlotArea): string {
   const points: string[] = [];
-  for (let x = 0; x <= 100; x += 2) {
-    const hz = xToHz(x);
+  const steps = Math.max(40, Math.round(plot.width / 4));
+  for (let i = 0; i <= steps; i += 1) {
+    const x = plot.left + (plot.width * i) / steps;
+    const hz = xToHz(x, plot);
     let db = 0;
     for (const band of bands) {
       if (!band.enabled) continue;
@@ -718,7 +804,7 @@ function eqCurvePath(bands: EqBandState[]): string {
       const dist = Math.log10(hz) - Math.log10(Math.max(1, band.frequencyHz));
       db += band.gainDb * Math.exp(-(dist * dist) / (2 * width * width));
     }
-    points.push(`${x},${dbToY(db)}`);
+    points.push(`${x},${dbToY(db, plot)}`);
   }
   return `M ${points.join(' L ')}`;
 }
