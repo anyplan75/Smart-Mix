@@ -15,8 +15,14 @@ import { nearlyEqual } from './units.js';
 import {
   evaluateChannelCommand,
   evaluateMuteAll,
+  isManualOverrideActive,
   markManualOverride,
 } from './safety-guard.js';
+import {
+  LlmClient,
+  resolveTargetChannels,
+  type LlmCommand,
+} from '../ai/llm-client.js';
 import { SnapshotStore, UNDO_DEADLINE_MS } from './snapshot.js';
 import {
   detailEquals,
@@ -58,6 +64,8 @@ export interface Stage1EngineOptions {
   /** 시험처럼 짧게 움직일 때만 넣습니다. 없으면 1500ms입니다 */
   styleRampMs?: number;
   stylesDir?: string;
+  /** 시험에서는 모의 인공지능을 넣습니다 */
+  llmClient?: LlmClient;
 }
 
 interface PendingAction {
@@ -77,6 +85,7 @@ export class Stage1Engine {
   private readonly snapshots = new SnapshotStore();
   private readonly styles: StyleEngine;
   private readonly styleRampMs: number | undefined;
+  private readonly llm: LlmClient;
   private feedback: FeedbackEngine | null = null;
   private feedbackBusy = false;
   private lastAppliedCmdId: string | null = null;
@@ -97,6 +106,7 @@ export class Stage1Engine {
     this.adapter = options.adapter;
     this.styles = new StyleEngine(options.stylesDir);
     this.styleRampMs = options.styleRampMs;
+    this.llm = options.llmClient ?? new LlmClient();
   }
 
   /** 현장 카드에 보여 줄 스타일 목록. JSON 파일에서 읽습니다 */
@@ -600,9 +610,188 @@ export class Stage1Engine {
       }
       return result;
     }
-    const failed = this.result(cmdId, 'FAILED', `아직 이해하지 못한 명령입니다: ${text}`, false);
-    this.pushLog(failed.summary, 'FAILED', cmdId);
-    return failed;
+    return this.handleNaturalLanguage(cmdId, text);
+  }
+
+  /**
+   * 짧은 규칙으로 못 알아들은 문장을 인공지능에게 맡깁니다.
+   * 실패하면 콘솔 값을 바꾸지 않습니다.
+   */
+  private async handleNaturalLanguage(cmdId: string, text: string): Promise<CommandResultMessage> {
+    const state = this.state ?? (await this.refreshState());
+    const analyzed = await this.llm.analyze(text, {
+      kind: state.kind,
+      currentStyleId: this.currentStyleId,
+      state,
+    });
+    if (!analyzed.ok) {
+      const failed = this.result(cmdId, 'FAILED', analyzed.message, false);
+      this.pushLog(failed.summary, 'FAILED', cmdId);
+      return failed;
+    }
+    const applied = await this.applyLlmCommands(cmdId, analyzed.commands);
+    if (applied.status !== 'NEED_CONFIRM') {
+      this.pushLog(applied.summary, applied.status, cmdId);
+    }
+    return applied;
+  }
+
+  /** 검증된 인공지능 명령을 안전장치를 거쳐 적용합니다 */
+  private async applyLlmCommands(cmdId: string, commands: LlmCommand[]): Promise<CommandResultMessage> {
+    const state = await this.getUiState();
+    for (const command of commands) {
+      if (command.action === 'APPLY_STYLE' && this.liveLock) {
+        return this.applyStyle(command.styleId, false);
+      }
+      if (command.action === 'FADER_DELTA' || command.action === 'MUTE' || command.action === 'EQ_ADJUST' || command.action === 'FX_SEND_DELTA') {
+        const channelIds = resolveTargetChannels(state, command);
+        if (channelIds.length === 0) {
+          return this.result(cmdId, 'FAILED', '지시하신 역할이나 채널을 찾지 못했습니다', false);
+        }
+        for (const channelId of channelIds) {
+          const channel = state.channels[channelId];
+          if (!channel) continue;
+          if (channel.recallSafe || isManualOverrideActive(channel)) {
+            continue;
+          }
+          if (command.action === 'FADER_DELTA') {
+            const decision = evaluateChannelCommand(state, {
+              source: 'auto',
+              channelId,
+              param: 'faderDb',
+              value: channel.faderDb + command.deltaDb,
+            });
+            if (decision.action === 'NEED_CONFIRM') {
+              this.pending.set(cmdId, {
+                cmdId,
+                kind: 'boost',
+                channelId,
+                targetDb: channel.faderDb + command.deltaDb,
+                deltaDb: command.deltaDb,
+              });
+              return this.result(cmdId, 'NEED_CONFIRM', decision.summary, false, true);
+            }
+          }
+          if (command.action === 'MUTE' && command.muted && this.liveLock) {
+            this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param: 'mute', value: true });
+            return this.result(cmdId, 'NEED_CONFIRM', '라이브 잠금 중에는 음소거를 바로 실행하지 않습니다', false, true);
+          }
+        }
+      }
+    }
+
+    if (commands.length === 1 && commands[0]?.action === 'UNDO') {
+      return this.undoLast(cmdId);
+    }
+
+    const snapshotId = this.snapshots.capture(state);
+    let changed = 0;
+    let skipped = 0;
+    try {
+      for (const command of commands) {
+        if (command.action === 'UNDO') {
+          return this.undoLast(cmdId);
+        }
+        if (command.action === 'APPLY_STYLE') {
+          return this.applyStyle(command.styleId, true);
+        }
+        if (command.action === 'FEEDBACK_MODE') {
+          const modeResult = this.setFeedbackMode(command.mode);
+          changed += 1;
+          if (modeResult.status !== 'APPLIED') {
+            return this.result(cmdId, 'FAILED', modeResult.summary, false);
+          }
+          continue;
+        }
+        const channelIds = resolveTargetChannels(state, command);
+        for (const channelId of channelIds) {
+          const channel = state.channels[channelId];
+          if (!channel || channel.recallSafe || isManualOverrideActive(channel)) {
+            skipped += 1;
+            continue;
+          }
+          if (command.action === 'FADER_DELTA') {
+            const written = await this.writeParam(cmdId, state, channelId, 'faderDb', channel.faderDb + command.deltaDb);
+            if (written.status !== 'APPLIED') return written;
+            channel.faderDb += command.deltaDb;
+            changed += 1;
+          } else if (command.action === 'MUTE') {
+            const written = await this.writeParam(cmdId, state, channelId, 'mute', command.muted);
+            if (written.status !== 'APPLIED') return written;
+            changed += 1;
+          } else if (command.action === 'EQ_ADJUST') {
+            const ok = await this.applyNearestEq(channelId, channel.eq, command.freqHz, command.gainDeltaDb, command.q);
+            if (!ok) return this.result(cmdId, 'FAILED', `${channelId} EQ를 콘솔에서 확인하지 못했습니다`, false);
+            changed += 1;
+          } else if (command.action === 'FX_SEND_DELTA') {
+            const send = channel.sends.find((item) => item.busIndex === command.busIndex);
+            if (!send) return this.result(cmdId, 'FAILED', `${channelId} 센드를 찾지 못했습니다`, false);
+            const next = Math.max(-90, Math.min(10, send.levelDb + command.deltaDb));
+            const ok = await this.applyDetailValue(channelId, { kind: 'send', busIndex: command.busIndex, field: 'levelDb' }, next);
+            if (!ok) return this.result(cmdId, 'FAILED', `${channelId} 센드를 콘솔에서 확인하지 못했습니다`, false);
+            send.levelDb = next;
+            changed += 1;
+          }
+        }
+      }
+    } catch (error) {
+      return this.result(cmdId, 'FAILED', error instanceof Error ? error.message : '인공지능 명령을 적용하지 못했습니다', false);
+    }
+
+    if (changed === 0) {
+      return this.result(
+        cmdId,
+        'FAILED',
+        skipped > 0 ? '잠긴 채널이거나 방금 만진 채널이라 바꾸지 않았습니다' : '적용할 명령이 없습니다',
+        false,
+      );
+    }
+    this.snapshots.markReady(snapshotId);
+    this.rememberSnapshot(cmdId, snapshotId);
+    await this.getUiState();
+    return {
+      type: 'COMMAND_RESULT',
+      cmdId,
+      status: 'APPLIED',
+      undoSnapshotId: snapshotId,
+      summary: `인공지능 명령 ${changed}개를 적용하고 콘솔에서 확인했습니다`,
+      verifiedByConsole: true,
+    };
+  }
+
+  private async applyNearestEq(
+    channelId: string,
+    bands: Array<{ frequencyHz: number; gainDb: number; q: number }>,
+    freqHz: number,
+    gainDeltaDb: number,
+    q: number,
+  ): Promise<boolean> {
+    if (bands.length === 0) return false;
+    let band = 0;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < bands.length; i += 1) {
+      const distance = Math.abs((bands[i]?.frequencyHz ?? 0) - freqHz);
+      if (distance < best) {
+        best = distance;
+        band = i;
+      }
+    }
+    const current = bands[band];
+    if (!current) return false;
+    const nextGain = Math.max(-15, Math.min(15, current.gainDb + gainDeltaDb));
+    const gainOk = await this.applyDetailValue(channelId, { kind: 'eq', band, field: 'gainDb' }, nextGain);
+    const qOk = await this.applyDetailValue(channelId, { kind: 'eq', band, field: 'q' }, q);
+    if (gainOk) current.gainDb = nextGain;
+    if (qOk) current.q = q;
+    return gainOk && qOk;
+  }
+
+  private async applyDetailValue(channelId: string, detail: ChannelDetail, value: DetailValue): Promise<boolean> {
+    const adapter = this.detailAdapter();
+    if (!adapter) return false;
+    await adapter.setChannelDetail(channelId, detail, value);
+    const verified = await adapter.readBackDetail(channelId, detail);
+    return detailEquals(value, verified);
   }
 
   async confirmPending(cmdId: string): Promise<CommandResultMessage> {

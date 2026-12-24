@@ -42,6 +42,16 @@ export { MockXr16 } from './simulator/mock-xr16.js';
 export { MockUi24r, MOCK_UI24R_PORT } from './simulator/mock-ui24r.js';
 export { createDefaultConsoleState } from './core/default-state.js';
 export { parseStage1Command } from './core/command-parser.js';
+export {
+  LlmClient,
+  LLM_TIMEOUT_MS,
+  LLM_MAX_DELTA_DB,
+  LLM_SYSTEM_PROMPT,
+  buildConsoleContext,
+  parseLlmCommands,
+  resolveTargetChannels,
+} from './ai/llm-client.js';
+export type { LlmCommand, LlmAnalyzeResult, ConsoleContextInput } from './ai/llm-client.js';
 export { Stage1Engine } from './core/stage1-engine.js';
 export {
   StyleEngine,

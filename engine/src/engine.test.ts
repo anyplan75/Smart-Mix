@@ -42,6 +42,12 @@ import {
   type RtaFrame,
 } from './style/feedback.js';
 import { markManualOverride as markOverride } from './core/safety-guard.js';
+import {
+  LlmClient,
+  LLM_SYSTEM_PROMPT,
+  buildConsoleContext,
+  parseLlmCommands,
+} from './ai/llm-client.js';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -610,6 +616,137 @@ function makeBins(): Array<{ freqHz: number; levelDb: number }> {
   }
   return bins;
 }
+
+describe('자연어 분석기', () => {
+  const exampleJson = JSON.stringify([
+    { action: 'EQ_ADJUST', targetRole: 'worship_leader', freqHz: 300, gainDeltaDb: -2.0, q: 1.8 },
+    { action: 'EQ_ADJUST', targetRole: 'worship_leader', freqHz: 4000, gainDeltaDb: 1.5, q: 1.2 },
+    { action: 'FADER_DELTA', targetRole: 'worship_leader', deltaDb: 1.5 },
+  ]);
+
+  function contextState() {
+    const state = createDefaultConsoleState('XR16');
+    const leader = state.channels.ch01;
+    if (leader) {
+      leader.role = '인도자';
+      leader.name = '인도 마이크';
+      leader.faderDb = -1;
+    }
+    return state;
+  }
+
+  it('분석 요청에 기종·역할·페이더·스타일을 넣는다', async () => {
+    let sent = '';
+    const client = new LlmClient({
+      apiKey: 'test-key',
+      fetchImpl: async (_url, init) => {
+        sent = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: exampleJson }] } }] }),
+          { status: 200 },
+        );
+      },
+    });
+    const result = await client.analyze('인도자 목소리가 먹먹하니까 맑게 빼주고 조금만 키워줘', {
+      kind: 'XR16',
+      currentStyleId: 'worship',
+      state: contextState(),
+    });
+    assert.equal(result.ok, true);
+    assert.match(sent, /XR16/);
+    assert.match(sent, /인도자/);
+    assert.match(sent, /인도 마이크/);
+    assert.match(sent, /worship/);
+    assert.match(sent, /-1.0dB/);
+    assert.match(LLM_SYSTEM_PROMPT, /먹먹해/);
+    assert.match(LLM_SYSTEM_PROMPT, /±1.5dB/);
+    const summary = buildConsoleContext({ kind: 'XR16', currentStyleId: 'worship', state: contextState() });
+    assert.match(summary, /음소거|소리 켜짐/);
+  });
+
+  it('JSON 배열이 아니면 거부한다', () => {
+    const rejected = parseLlmCommands('인도자를 조금 키우면 됩니다');
+    assert.equal(rejected.ok, false);
+    if (!rejected.ok) assert.equal(rejected.reason, 'BAD_JSON');
+  });
+
+  it('예시 문장의 모의 응답을 명령으로 읽는다', () => {
+    const parsed = parseLlmCommands(exampleJson);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.commands.length, 3);
+    assert.equal(parsed.commands[0]?.action, 'EQ_ADJUST');
+    assert.equal(parsed.commands[2]?.action, 'FADER_DELTA');
+    if (parsed.commands[2]?.action === 'FADER_DELTA') {
+      assert.equal(parsed.commands[2].deltaDb, 1.5);
+      assert.equal(parsed.commands[2].targetRole, 'worship_leader');
+    }
+  });
+
+  it('±5.5dB를 넘는 값은 잘라 낸다', () => {
+    const parsed = parseLlmCommands(
+      JSON.stringify([{ action: 'FADER_DELTA', targetRole: 'worship_leader', deltaDb: 9 }]),
+    );
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.clamped, true);
+    if (parsed.commands[0]?.action === 'FADER_DELTA') {
+      assert.equal(parsed.commands[0].deltaDb, 5.5);
+    }
+  });
+
+  it('열쇠가 없으면 호출하지 않고 실패를 돌려준다', async () => {
+    let called = false;
+    const client = new LlmClient({
+      apiKey: '',
+      fetchImpl: async () => {
+        called = true;
+        return new Response('{}', { status: 200 });
+      },
+    });
+    const result = await client.analyze('인도자 조금 키워줘', {
+      kind: 'XR16',
+      currentStyleId: 'worship',
+      state: contextState(),
+    });
+    assert.equal(called, false);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, 'NO_KEY');
+  });
+
+  it('응답이 늦으면 시간 초과로 실패한다', async () => {
+    const client = new LlmClient({
+      apiKey: 'test-key',
+      timeoutMs: 40,
+      fetchImpl: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener('abort', () => {
+            const error = new Error('aborted');
+            error.name = 'AbortError';
+            reject(error);
+          });
+        }),
+    });
+    const result = await client.analyze('인도자 조금 키워줘', {
+      kind: 'XR16',
+      currentStyleId: 'worship',
+      state: contextState(),
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, 'TIMEOUT');
+  });
+
+  it('열쇠가 있을 때만 실제 호출을 한 번 확인한다', { skip: !process.env.GEMINI_API_KEY }, async () => {
+    const client = new LlmClient();
+    const result = await client.analyze('인도자 목소리가 먹먹하니까 맑게 빼주고 조금만 키워줘', {
+      kind: 'XR16',
+      currentStyleId: 'worship',
+      state: contextState(),
+    });
+    assert.equal(result.ok, true);
+  });
+});
 
 describe('지연', () => {
   it('XR16 응답이 늦어도 다시 읽는다', async () => {
