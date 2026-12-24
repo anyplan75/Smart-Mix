@@ -44,6 +44,13 @@ export interface BaseConsoleAdapter {
   refreshMeters?(): Promise<Record<string, number>>;
   /** 마지막으로 읽은 채널 미터 */
   getCachedMeters?(): Record<string, number>;
+  /**
+   * 버스 마스터 페이더를 바꿉니다.
+   * 채널 센드는 건드리지 않고, 보낸 뒤 다시 읽어 확인합니다.
+   */
+  setBusMaster(busIndex: number, faderDb: number): Promise<void>;
+  /** 콘솔에 지금 들어 있는 버스 마스터 값(dB)을 다시 읽습니다 */
+  readBusMaster(busIndex: number): Promise<number>;
 }
 
 export class ReadBackMismatchError extends Error {

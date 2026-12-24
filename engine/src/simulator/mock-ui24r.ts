@@ -140,6 +140,10 @@ export class MockUi24r {
       lines.push(`SETD^i.${index}.hpf^${channel.hpfHz}`);
       lines.push(`SETS^i.${index}.name^${channel.name}`);
     }
+    for (const bus of this.state.buses) {
+      lines.push(`SETD^a.${bus.busIndex}.mix^${dbToUiMix(bus.faderDb)}`);
+      lines.push(`SETD^a.${bus.busIndex}.mute^${bus.mute ? 1 : 0}`);
+    }
     for (const [path, value] of this.extras) {
       lines.push(`SETD^${path}^${value}`);
     }
@@ -195,6 +199,12 @@ export class MockUi24r {
         return undefined;
       }
     }
+    const busMix = /^a\.(\d+)\.(mix|mute)$/.exec(path);
+    if (busMix && busMix[1] !== undefined && busMix[2]) {
+      const bus = this.state.buses[Number.parseInt(busMix[1], 10)];
+      if (!bus) return undefined;
+      return busMix[2] === 'mix' ? String(dbToUiMix(bus.faderDb)) : bus.mute ? '1' : '0';
+    }
     const match = /^i\.(\d+)\.(mix|mute|gain|hpf|name)$/.exec(path);
     if (!match || match[1] === undefined || match[2] === undefined) return undefined;
     const channelId = `ch${String(Number.parseInt(match[1], 10) + 1).padStart(2, '0')}`;
@@ -230,6 +240,14 @@ export class MockUi24r {
       } catch {
         // 없는 밴드·센드는 무시합니다
       }
+      return;
+    }
+    const busMix = /^a\.(\d+)\.(mix|mute)$/.exec(path);
+    if (busMix && busMix[1] !== undefined && busMix[2]) {
+      const bus = this.state.buses[Number.parseInt(busMix[1], 10)];
+      if (!bus) return;
+      if (busMix[2] === 'mix') bus.faderDb = uiMixToDb(Number(value));
+      else bus.mute = Number(value) === 1;
       return;
     }
     const match = /^i\.(\d+)\.(mix|mute|gain|hpf|name)$/.exec(path);

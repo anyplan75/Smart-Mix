@@ -168,8 +168,61 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
       channel.hpfHz = asNumber(await this.readParamNow(channelId, 'hpfHz'));
       channel.name = String(await this.readParamNow(channelId, 'name'));
     }
+    const busCount = this.state.capabilities.busCount;
+    for (let busIndex = 0; busIndex < busCount; busIndex += 1) {
+      this.applyBusMaster(busIndex, await this.readBusMasterNow(busIndex));
+    }
     this.state.connection = this.connected ? 'connected' : 'disconnected';
     return cloneConsoleState(this.state);
+  }
+
+  async setBusMaster(busIndex: number, faderDb: number): Promise<void> {
+    return this.enqueueIo(() => this.writeBusMasterNow(busIndex, faderDb));
+  }
+
+  async readBusMaster(busIndex: number): Promise<number> {
+    return this.enqueueIo(() => this.readBusMasterNow(busIndex));
+  }
+
+  private async writeBusMasterNow(busIndex: number, faderDb: number): Promise<void> {
+    this.ensureConnected();
+    this.requireBus(busIndex);
+    const address = this.busFaderAddress(busIndex);
+    const echo = this.waitForArmedMessage(address);
+    echo.arm();
+    await this.send(address, { type: 'float', value: dbToX32Fader(faderDb) });
+    await echo.promise;
+    this.applyBusMaster(busIndex, faderDb);
+    const actual = await this.readBusMasterNow(busIndex);
+    if (Math.abs(actual - faderDb) > 0.3) {
+      throw new Error(`버스 마스터 재확인 실패: ${busIndex}`);
+    }
+  }
+
+  private async readBusMasterNow(busIndex: number): Promise<number> {
+    this.ensureConnected();
+    this.requireBus(busIndex);
+    const args = await this.query(this.busFaderAddress(busIndex));
+    const actual = x32FaderToDb(Number(args[0]));
+    this.applyBusMaster(busIndex, actual);
+    return actual;
+  }
+
+  /** XR16은 /bus/1, X32·M32는 /bus/01 주소를 씁니다 */
+  private busFaderAddress(busIndex: number): string {
+    const n = busIndex + 1;
+    const id = this.kind === 'XR16' ? String(n) : String(n).padStart(2, '0');
+    return `/bus/${id}/mix/fader`;
+  }
+
+  private requireBus(busIndex: number) {
+    const bus = this.state.buses[busIndex];
+    if (!bus) throw new Error(`없는 버스입니다: ${busIndex}`);
+    return bus;
+  }
+
+  private applyBusMaster(busIndex: number, faderDb: number): void {
+    this.requireBus(busIndex).faderDb = faderDb;
   }
 
   async setChannelParam(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
@@ -521,6 +574,14 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
         writeDetail(channel, detailParsed.detail, this.fromDetailOsc(detailParsed.detail, unwrapOscArg(args[0])));
       } catch {
         // 없는 밴드·센드 주소는 무시합니다
+      }
+      return;
+    }
+    const busMatch = /^\/bus\/(\d+)\/mix\/fader$/.exec(address);
+    if (busMatch && busMatch[1]) {
+      const busIndex = Number.parseInt(busMatch[1], 10) - 1;
+      if (this.state.buses[busIndex]) {
+        this.applyBusMaster(busIndex, x32FaderToDb(Number(unwrapOscArg(args[0]))));
       }
       return;
     }

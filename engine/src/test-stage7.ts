@@ -3,7 +3,8 @@
  * Proprietary and confidential.
  *
  * 7단계 자동 검증.
- * 개인 인이어 비밀번호, 센드 반영, 다른 버스·메인 차단, 최대 음량 제한을 확인합니다.
+ * 개인 인이어 비밀번호, 센드 반영, 다른 버스·메인 차단, 최대 음량 제한,
+ * 버스 마스터를 바꿔도 채널 센드가 그대로인지 확인합니다.
  */
 
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -113,6 +114,7 @@ async function main(): Promise<void> {
     results.push(await scenarioSendApplied(engine, aux1.accessToken));
     results.push(await scenarioRejectOthers(engine, aux1.accessToken));
     results.push(await scenarioClamp(engine, aux1.accessToken));
+    results.push(await scenarioMasterKeepsSends(engine, aux1.accessToken));
   } finally {
     await iemWs.stop();
     await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -131,7 +133,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  console.log('네 가지 시나리오가 모두 통과했습니다.');
+  console.log('다섯 가지 시나리오가 모두 통과했습니다.');
 }
 
 async function openAuthed(token: string, pin: string): Promise<IemClient> {
@@ -223,6 +225,45 @@ async function scenarioClamp(engine: Stage1Engine, token: string): Promise<Scena
     const actual = await engine.readIemSend('ch01', 0, 'levelDb');
     const ok = typeof actual === 'number' && Math.abs(actual - 0) < 0.3;
     return { name, ok, detail: `요청 +5 dB, 콘솔 ${String(actual)} dB` };
+  } catch (error) {
+    return { name, ok: false, detail: error instanceof Error ? error.message : '실패' };
+  } finally {
+    client.close();
+  }
+}
+
+async function scenarioMasterKeepsSends(engine: Stage1Engine, token: string): Promise<ScenarioResult> {
+  const name = '⑤ 버스 마스터를 바꿔도 채널 센드는 그대로';
+  const client = await openAuthed(token, '2468');
+  try {
+    await client.waitFor('IEM_SESSION');
+    await client.waitFor('IEM_STATE');
+    client.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -12 });
+    await client.waitFor('IEM_STATE');
+    client.send({ type: 'IEM_SET_SEND', channelId: 'ch02', levelDb: -18 });
+    await client.waitFor('IEM_STATE');
+    const before1 = await engine.readIemSend('ch01', 0, 'levelDb');
+    const before2 = await engine.readIemSend('ch02', 0, 'levelDb');
+    client.send({ type: 'IEM_SET_MASTER', levelDb: -6 });
+    const state = await client.waitFor('IEM_STATE');
+    const after1 = await engine.readIemSend('ch01', 0, 'levelDb');
+    const after2 = await engine.readIemSend('ch02', 0, 'levelDb');
+    const master = await engine.readIemBusMaster(0);
+    const sendSame =
+      typeof before1 === 'number' &&
+      typeof after1 === 'number' &&
+      typeof before2 === 'number' &&
+      typeof after2 === 'number' &&
+      Math.abs(after1 - before1) < 0.3 &&
+      Math.abs(after2 - before2) < 0.3;
+    const masterOk = typeof master === 'number' && Math.abs(master - -6) < 0.4;
+    const shown = Number(state.masterDb);
+    const ok = sendSame && masterOk && Math.abs(shown - -6) < 0.4;
+    return {
+      name,
+      ok,
+      detail: `마스터 ${String(master)} dB, ch01 센드 ${String(before1)}→${String(after1)}, ch02 센드 ${String(before2)}→${String(after2)}`,
+    };
   } catch (error) {
     return { name, ok: false, detail: error instanceof Error ? error.message : '실패' };
   } finally {

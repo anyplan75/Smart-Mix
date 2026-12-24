@@ -7,6 +7,7 @@
  */
 
 import type {
+  BusOutputState,
   ChannelSendState,
   ChannelState,
   CompressorState,
@@ -108,7 +109,16 @@ export function createDefaultConsoleState(kind: ConsoleKind): ConsoleState {
     capabilities,
     channels,
     master: { faderDb: 0, mute: false },
+    buses: defaultBuses(capabilities.busCount),
   };
+}
+
+function defaultBuses(busCount: number): BusOutputState[] {
+  const buses: BusOutputState[] = [];
+  for (let i = 0; i < busCount; i += 1) {
+    buses.push({ busIndex: i, faderDb: 0, mute: false });
+  }
+  return buses;
 }
 
 /** 상태를 깊은 복사합니다. 스냅샷이 원본을 같이 바꾸지 않게 합니다 */

@@ -16,6 +16,7 @@ export type {
   GateState,
   ChannelState,
   MasterOutputState,
+  BusOutputState,
   ConsoleState,
 } from './types/console-model.js';
 

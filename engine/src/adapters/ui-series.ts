@@ -179,8 +179,57 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
       channel.hpfHz = asNumber(await this.readParamNow(channelId, 'hpfHz'));
       channel.name = String(await this.readParamNow(channelId, 'name'));
     }
+    const busCount = this.state.capabilities.busCount;
+    for (let busIndex = 0; busIndex < busCount; busIndex += 1) {
+      this.applyBusMaster(busIndex, await this.readBusMasterNow(busIndex));
+    }
     this.state.connection = 'connected';
     return cloneConsoleState(this.state);
+  }
+
+  async setBusMaster(busIndex: number, faderDb: number): Promise<void> {
+    return this.enqueueIo(() => this.writeBusMasterNow(busIndex, faderDb));
+  }
+
+  async readBusMaster(busIndex: number): Promise<number> {
+    return this.enqueueIo(() => this.readBusMasterNow(busIndex));
+  }
+
+  private async writeBusMasterNow(busIndex: number, faderDb: number): Promise<void> {
+    this.ensureConnected();
+    this.requireBus(busIndex);
+    const path = `a.${busIndex}.mix`;
+    this.cache.delete(path);
+    const echoed = this.waitForPath(path);
+    this.sendRaw(`SETD^${path}^${dbToUiMix(faderDb)}`);
+    await echoed;
+    this.applyBusMaster(busIndex, faderDb);
+    const actual = await this.readBusMasterNow(busIndex);
+    if (Math.abs(actual - faderDb) > 0.4) {
+      throw new Error(`버스 마스터 재확인 실패: ${busIndex}`);
+    }
+  }
+
+  private async readBusMasterNow(busIndex: number): Promise<number> {
+    this.ensureConnected();
+    this.requireBus(busIndex);
+    const path = `a.${busIndex}.mix`;
+    this.cache.delete(path);
+    const pending = this.waitForPath(path);
+    this.sendRaw(`GET^${path}`);
+    const actual = uiMixToDb(Number(await pending));
+    this.applyBusMaster(busIndex, actual);
+    return actual;
+  }
+
+  private requireBus(busIndex: number) {
+    const bus = this.state.buses[busIndex];
+    if (!bus) throw new Error(`없는 버스입니다: ${busIndex}`);
+    return bus;
+  }
+
+  private applyBusMaster(busIndex: number, faderDb: number): void {
+    this.requireBus(busIndex).faderDb = faderDb;
   }
 
   async setChannelParam(ch: string, param: ChannelParam, value: ChannelParamValue): Promise<void> {
@@ -544,6 +593,12 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
       } catch {
         // 없는 밴드·센드 주소는 무시합니다
       }
+      return;
+    }
+    const busMaster = /^a\.(\d+)\.mix$/.exec(path);
+    if (busMaster && busMaster[1] !== undefined) {
+      const busIndex = Number.parseInt(busMaster[1], 10);
+      if (this.state.buses[busIndex]) this.applyBusMaster(busIndex, uiMixToDb(Number(value)));
       return;
     }
     const parsed = parseUiChannelPath(path);

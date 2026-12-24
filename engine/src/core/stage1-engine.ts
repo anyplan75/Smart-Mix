@@ -553,6 +553,26 @@ export class Stage1Engine {
     }
   }
 
+  /** 개인 인이어 마스터는 그 버스 마스터만 바꿉니다. 채널 센드는 그대로 둡니다 */
+  async applyIemBusMaster(busIndex: number, faderDb: number): Promise<boolean> {
+    if (typeof this.adapter.setBusMaster !== 'function' || typeof this.adapter.readBusMaster !== 'function') {
+      return false;
+    }
+    await this.adapter.setBusMaster(busIndex, faderDb);
+    const actual = await this.adapter.readBusMaster(busIndex);
+    await this.getUiState();
+    return Math.abs(actual - faderDb) <= 0.4;
+  }
+
+  async readIemBusMaster(busIndex: number): Promise<number | null> {
+    if (typeof this.adapter.readBusMaster !== 'function') return null;
+    try {
+      return await this.adapter.readBusMaster(busIndex);
+    } catch {
+      return null;
+    }
+  }
+
   async getAfs2Enabled(): Promise<boolean> {
     const adapter = this.afs2Adapter();
     if (!adapter) return false;

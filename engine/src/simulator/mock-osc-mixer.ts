@@ -220,6 +220,12 @@ export class MockOscMixer {
     if (address === '/main/st/mix/on') {
       return this.state.master.mute ? 0 : 1;
     }
+    const busFader = this.parseBusFader(address);
+    if (busFader !== null) {
+      const bus = this.state.buses[busFader];
+      if (!bus) return undefined;
+      return dbToX32Fader(bus.faderDb);
+    }
     const meter = /^\/ch\/(\d+)\/meter$/.exec(address);
     if (meter && meter[1]) {
       return this.meters.get(`ch${meter[1]}`) ?? -90;
@@ -258,6 +264,12 @@ export class MockOscMixer {
   private writeAddress(address: string, raw: unknown): void {
     if (address === '/main/st/mix/on') {
       this.state.master.mute = Number(raw) === 0;
+      return;
+    }
+    const busFader = this.parseBusFader(address);
+    if (busFader !== null) {
+      const bus = this.state.buses[busFader];
+      if (bus) bus.faderDb = x32FaderToDb(Number(unwrapOsc(raw)));
       return;
     }
     if (this.writeMasterNotchAddress(address, unwrapOsc(raw))) return;
@@ -325,6 +337,15 @@ export class MockOscMixer {
     else if (match[2] === 'q') band.q = Number(raw);
     else band.enabled = Number(raw) === 1;
     return true;
+  }
+
+  /** /bus/1 과 /bus/01 을 모두 받습니다. 0부터 시작하는 버스 번호를 돌려줍니다 */
+  private parseBusFader(address: string): number | null {
+    const match = /^\/bus\/(\d+)\/mix\/fader$/.exec(address);
+    if (!match || match[1] === undefined) return null;
+    const n = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(n) || n < 1) return null;
+    return n - 1;
   }
 
   private parseAddress(

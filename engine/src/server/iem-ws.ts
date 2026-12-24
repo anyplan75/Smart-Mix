@@ -313,17 +313,12 @@ export class IemHub {
     const bus = this.requireSessionBus(client);
     if (!Number.isFinite(levelDb)) throw new Error('마스터 값이 올바르지 않습니다');
     const next = Math.max(-90, Math.min(bus.maxLevelDb, levelDb));
-    const delta = next - bus.masterDb;
     const busIndex = busIndexFromId(bus.busId);
     if (busIndex === null) throw new Error('버스 번호가 올바르지 않습니다');
-    const state = await this.engine.getUiState();
-    for (const channel of this.visibleChannelStates(bus, state)) {
-      const send = channel.sends.find((item) => item.busIndex === busIndex);
-      if (!send) continue;
-      const level = Math.max(-90, Math.min(bus.maxLevelDb, send.levelDb + delta));
-      await this.engine.applyIemSend(channel.channelId, busIndex, 'levelDb', level);
-    }
-    bus.masterDb = next;
+    const ok = await this.engine.applyIemBusMaster(busIndex, next);
+    if (!ok) throw new Error('콘솔에서 버스 마스터를 확인하지 못했습니다');
+    const actual = await this.engine.readIemBusMaster(busIndex);
+    bus.masterDb = typeof actual === 'number' ? actual : next;
     await this.persist();
     await this.broadcastBus(bus.busId);
   }
@@ -340,7 +335,11 @@ export class IemHub {
       await this.engine.applyIemSend(channelId, busIndex, 'levelDb', level);
       await this.engine.applyIemSend(channelId, busIndex, 'muted', send.muted);
     }
-    bus.masterDb = Math.max(-90, Math.min(bus.maxLevelDb, balance.masterDb));
+    const master = Math.max(-90, Math.min(bus.maxLevelDb, balance.masterDb));
+    const masterOk = await this.engine.applyIemBusMaster(busIndex, master);
+    if (!masterOk) throw new Error('콘솔에서 버스 마스터를 확인하지 못했습니다');
+    const actual = await this.engine.readIemBusMaster(busIndex);
+    bus.masterDb = typeof actual === 'number' ? actual : master;
     await this.persist();
     await this.broadcastBus(bus.busId);
   }
@@ -350,6 +349,8 @@ export class IemHub {
     const state = await this.engine.getUiState();
     await this.engine.refreshConsoleMeters();
     const busIndex = busIndexFromId(bus.busId) ?? 0;
+    const consoleMaster = await this.engine.readIemBusMaster(busIndex);
+    if (typeof consoleMaster === 'number') bus.masterDb = consoleMaster;
     const meters = this.engine.readMeters();
     const channels = this.visibleChannelStates(bus, state).map((channel) => {
       const send = channel.sends.find((item) => item.busIndex === busIndex);
@@ -442,7 +443,8 @@ export class IemHub {
       const send = channel.sends.find((item) => item.busIndex === busIndex);
       sends[channel.channelId] = { levelDb: send?.levelDb ?? -90, muted: Boolean(send?.muted) };
     }
-    return { masterDb: bus.masterDb, sends };
+    const master = await this.engine.readIemBusMaster(busIndex);
+    return { masterDb: typeof master === 'number' ? master : bus.masterDb, sends };
   }
 
   private async ensureDefault(bus: IemStoredBus): Promise<void> {
@@ -471,6 +473,12 @@ export class IemHub {
       changed = true;
     }
     this.buses.sort((a, b) => a.busId.localeCompare(b.busId, undefined, { numeric: true }));
+    for (const bus of this.buses) {
+      const busIndex = busIndexFromId(bus.busId);
+      if (busIndex === null) continue;
+      const master = await this.engine.readIemBusMaster(busIndex);
+      if (typeof master === 'number') bus.masterDb = master;
+    }
     if (changed) await this.persist();
   }
 

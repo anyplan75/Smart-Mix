@@ -168,6 +168,17 @@ describe('XR16 모의 콘솔', () => {
     assert.equal(await adapter.readBackDetail('ch01', { kind: 'gate', field: 'enabled' }), true);
   });
 
+  it('버스 마스터를 바꿔도 채널 센드는 그대로다', async () => {
+    await adapter.setChannelDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }, -12);
+    const sendBefore = Number(await adapter.readBackDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }));
+    await adapter.setBusMaster(0, -6);
+    const master = await adapter.readBusMaster(0);
+    const sendAfter = Number(await adapter.readBackDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }));
+    assert.ok(Math.abs(master - -6) < 0.3);
+    assert.ok(Math.abs(sendAfter - sendBefore) < 0.3);
+    assert.ok(Math.abs(Number(mock.getState().buses[0]?.faderDb) - -6) < 0.3);
+  });
+
   it('물리 페이더 조작이 이벤트로 온다', async () => {
     const event = await new Promise<{ channelId: string; param: string }>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('물리 이벤트 없음')), 1500);
@@ -201,6 +212,12 @@ describe('X32 모의 연결', () => {
       assert.equal(read, false);
       await adapter.setChannelParam('ch01', 'mute', true);
       assert.equal(await adapter.readBackParam('ch01', 'mute'), true);
+      await adapter.setChannelDetail('ch02', { kind: 'send', busIndex: 1, field: 'levelDb' }, -18);
+      const sendBefore = Number(await adapter.readBackDetail('ch02', { kind: 'send', busIndex: 1, field: 'levelDb' }));
+      await adapter.setBusMaster(1, -4);
+      assert.ok(Math.abs((await adapter.readBusMaster(1)) - -4) < 0.3);
+      const sendAfter = Number(await adapter.readBackDetail('ch02', { kind: 'send', busIndex: 1, field: 'levelDb' }));
+      assert.ok(Math.abs(sendAfter - sendBefore) < 0.3);
     } finally {
       await adapter.disconnect();
       await mock.stop();
@@ -232,6 +249,16 @@ describe('Ui24R 모의 콘솔', () => {
     await adapter.setChannelDetail('ch01', { kind: 'comp', field: 'thresholdDb' }, -12);
     const thr = Number(await adapter.readBackDetail('ch01', { kind: 'comp', field: 'thresholdDb' }));
     assert.ok(Math.abs(thr - -12) < 0.3);
+  });
+
+  it('버스 마스터를 바꿔도 채널 센드는 그대로다', async () => {
+    await adapter.setChannelDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }, -15);
+    const sendBefore = Number(await adapter.readBackDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }));
+    await adapter.setBusMaster(0, -7);
+    assert.ok(Math.abs((await adapter.readBusMaster(0)) - -7) < 0.4);
+    const sendAfter = Number(await adapter.readBackDetail('ch01', { kind: 'send', busIndex: 0, field: 'levelDb' }));
+    assert.ok(Math.abs(sendAfter - sendBefore) < 0.3);
+    assert.ok(Math.abs(Number(mock.getState().buses[0]?.faderDb) - -7) < 0.4);
   });
 
   it('물리 페이더와 지연을 흉내 낸다', async () => {

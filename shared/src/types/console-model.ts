@@ -118,9 +118,17 @@ export interface MasterOutputState {
   mute: boolean;
 }
 
+/** 버스(보조 출력) 하나의 마스터 상태. 채널 센드와는 따로 움직입니다 */
+export interface BusOutputState {
+  /** 버스 번호. 0부터 시작 */
+  busIndex: number;
+  faderDb: number;
+  mute: boolean;
+}
+
 /**
  * 콘솔 전체의 현재 상태.
- * 기기 종류, 연결 여부, 모든 채널, 마스터를 한곳에 모읍니다.
+ * 기기 종류, 연결 여부, 모든 채널, 마스터, 버스 마스터를 한곳에 모읍니다.
  */
 export interface ConsoleState {
   kind: ConsoleKind;
@@ -130,4 +138,6 @@ export interface ConsoleState {
   /** 채널 번호 → 채널 상태 */
   channels: Record<string, ChannelState>;
   master: MasterOutputState;
+  /** 버스 마스터. 채널에서 버스로 보내는 센드 값과는 별개입니다 */
+  buses: BusOutputState[];
 }
