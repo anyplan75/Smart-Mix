@@ -19,6 +19,7 @@ pnpm run test:stage1
 pnpm run test:stage3
 pnpm run test:stage4
 pnpm run test:stage6
+pnpm run test:stage7
 pnpm run dev
 pnpm run dev:engine
 pnpm run dev:ui

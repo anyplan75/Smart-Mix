@@ -10,6 +10,7 @@ import QRCode from 'qrcode';
 import { LIVE_ROLE_OPTIONS, type ChannelState } from '@console-ai-hub/shared';
 import { connectionLabel } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
+import { IemSetupPanel } from './IemSetupPanel.js';
 
 const TARGETS = [
   { id: 'M32', name: 'M32' },
@@ -38,6 +39,7 @@ export function SetupView({ view, send }: SetupViewProps) {
   const [host, setHost] = useState(view.connectionHost || '127.0.0.1');
   const [rows, setRows] = useState<SetupRow[]>([]);
   const performer = view.permissionMode === 'performer';
+  const [setupTab, setSetupTab] = useState<'main' | 'iem'>('main');
 
   const channels = useMemo(() => listChannels(view.consoleState?.channels), [view.consoleState]);
 
@@ -63,6 +65,35 @@ export function SetupView({ view, send }: SetupViewProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          data-testid="setup-tab-main"
+          onClick={() => setSetupTab('main')}
+          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'main' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
+        >
+          기기·역할
+        </button>
+        <button
+          type="button"
+          data-testid="setup-tab-iem"
+          onClick={() => setSetupTab('iem')}
+          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'iem' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
+        >
+          개인 인이어(P2) QR 관리
+        </button>
+      </div>
+      {setupTab === 'iem' ? (
+        <IemSetupPanel
+          buses={view.iemBuses}
+          connectedCount={view.iemConnectedCount}
+          channels={channels}
+          performer={performer}
+          send={send}
+        />
+      ) : null}
+      {setupTab === 'main' ? (
+        <>
       <IpadAccessPanel httpUrl={view.ipadHttpUrl} wsUrl={view.intercomWsUrl} />
       <section className="rounded-xl bg-[#181B22] p-4">
         <h2 className="text-lg font-semibold text-cyan-300">콘솔 연결</h2>
@@ -207,6 +238,8 @@ export function SetupView({ view, send }: SetupViewProps) {
           </button>
         </div>
       </section>
+        </>
+      ) : null}
     </div>
   );
 }

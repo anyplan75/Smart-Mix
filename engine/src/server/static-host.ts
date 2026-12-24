@@ -20,6 +20,7 @@ import { UiRuntime, type UiConsoleTarget } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
 import { LIGHT_WS_PORT } from './light-bridge.js';
 import { LightSyncRuntime, rolesFromChannels } from '../audio/light-sync-runtime.js';
+import { IemHub, IemWsServer } from './iem-ws.js';
 
 import { FIELD_HTTP_PORT } from './lan-host.js';
 
@@ -163,11 +164,15 @@ async function main(): Promise<void> {
     host: '0.0.0.0',
     port: INTERCOM_WS_PORT,
   });
-  const ui = new UiWsServer({ runtime, light, host: '0.0.0.0', port: UI_WS_PORT });
+  const iem = new IemHub(runtime.engine);
+  await iem.start();
+  const ui = new UiWsServer({ runtime, light, iem, host: '0.0.0.0', port: UI_WS_PORT });
+  const iemWs = new IemWsServer(iem);
   await intercom.start();
   await ui.start();
   await light.start();
   const http = await startHttp(dist, STATIC_HTTP_PORT);
+  iemWs.attachHttp(http);
   if (saved) {
     void restoreStyle(runtime, saved).then(() => {
       console.log(`저장된 스타일 ${saved.styleId} 을 다시 적용했습니다.`);
@@ -184,6 +189,7 @@ async function main(): Promise<void> {
   console.log(`인터컴 ws://127.0.0.1:${INTERCOM_WS_PORT}`);
   console.log(`화면 소켓 ws://127.0.0.1:${UI_WS_PORT}`);
   console.log(`조명 소켓 ws://127.0.0.1:${LIGHT_WS_PORT}`);
+  console.log(`개인 인이어 http://127.0.0.1:${STATIC_HTTP_PORT}/iem/aux1`);
   console.log(`조명 소리 입력 ${light.loop.getDeviceId()}`);
 
   let stopping = false;
@@ -198,6 +204,7 @@ async function main(): Promise<void> {
     }
     await new Promise<void>((resolve) => http.close(() => resolve()));
     await ui.stop();
+    await iemWs.stop();
     await intercom.stop();
     await light.stop();
     await runtime.stop();

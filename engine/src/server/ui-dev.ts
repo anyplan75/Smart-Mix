@@ -12,6 +12,7 @@ import { UiRuntime } from './ui-runtime.js';
 import { UiWsServer, UI_WS_PORT } from './ui-ws.js';
 import { LIGHT_WS_PORT } from './light-bridge.js';
 import { LightSyncRuntime, rolesFromChannels } from '../audio/light-sync-runtime.js';
+import { IemHub } from './iem-ws.js';
 
 async function main(): Promise<void> {
   const adapter = new Xr16Adapter({ timeoutMs: 2500 });
@@ -34,9 +35,11 @@ async function main(): Promise<void> {
   const engine = new Stage1Engine({ adapter, lightSync: light.asControl() });
   const runtime = new UiRuntime(engine);
   runtimeRef = runtime;
-  const server = new UiWsServer({ runtime, light, host: '0.0.0.0', port: UI_WS_PORT });
-
   await runtime.startDefault();
+  const iem = new IemHub(runtime.engine);
+  await iem.start();
+  const server = new UiWsServer({ runtime, light, iem, host: '0.0.0.0', port: UI_WS_PORT });
+
   await server.start();
   await light.start();
   console.log(`가상 XR16과 화면 서버가 켜졌습니다. ws://127.0.0.1:${UI_WS_PORT}`);

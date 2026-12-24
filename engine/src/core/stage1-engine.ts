@@ -520,6 +520,39 @@ export class Stage1Engine {
     }
   }
 
+  /**
+   * 개인 인이어 화면이 자기 버스 센드만 바꿉니다.
+   * 연주자용 화면 권한과는 따로 두고, 바꾼 뒤 콘솔에서 다시 읽습니다.
+   */
+  async applyIemSend(
+    channelId: string,
+    busIndex: number,
+    field: 'levelDb' | 'muted',
+    value: number | boolean,
+  ): Promise<boolean> {
+    const adapter = this.detailAdapter();
+    if (!adapter) return false;
+    const detail: ChannelDetail = { kind: 'send', busIndex, field };
+    await adapter.setChannelDetail(channelId, detail, value);
+    const verifiedValue = await adapter.readBackDetail(channelId, detail);
+    await this.getUiState();
+    return detailEquals(value, verifiedValue);
+  }
+
+  async readIemSend(
+    channelId: string,
+    busIndex: number,
+    field: 'levelDb' | 'muted',
+  ): Promise<number | boolean | null> {
+    const adapter = this.detailAdapter();
+    if (!adapter) return null;
+    try {
+      return await adapter.readBackDetail(channelId, { kind: 'send', busIndex, field });
+    } catch {
+      return null;
+    }
+  }
+
   async getAfs2Enabled(): Promise<boolean> {
     const adapter = this.afs2Adapter();
     if (!adapter) return false;

@@ -11,8 +11,16 @@ import { useEngineSocket } from './useEngineSocket.js';
 import { DetailView } from './views/DetailView.js';
 import { LiveView } from './views/LiveView.js';
 import { SetupView } from './views/SetupView.js';
+import { IemMixerView } from './views/IemMixerView.js';
 
 export function App() {
+  if (window.location.pathname.startsWith('/iem/')) {
+    return <IemMixerView />;
+  }
+  return <DirectorApp />;
+}
+
+function DirectorApp() {
   const { view, send } = useEngineSocket();
   const [tab, setTab] = useState<ScreenTab>('simple');
   const [undoAlive, setUndoAlive] = useState(false);

@@ -17,6 +17,7 @@ import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
 import { INTERCOM_WS_PORT } from './intercom-ws.js';
 import type { LightSyncRuntime } from '../audio/light-sync-runtime.js';
+import type { IemHub } from './iem-ws.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
@@ -26,6 +27,7 @@ export interface UiWsServerOptions {
   engine?: Stage1Engine;
   runtime?: UiRuntime;
   light?: LightSyncRuntime;
+  iem?: IemHub;
   host?: string;
   port?: number;
 }
@@ -61,7 +63,11 @@ type UiInbound =
   | { type: 'UI_SET_LIGHT_SYNC'; enabled: boolean }
   | { type: 'UI_SET_LIGHT_DEVICE'; deviceId: string }
   | { type: 'UI_SET_LIGHT_RULE'; ruleId: string; enabled?: boolean; sensitivity?: number }
-  | { type: 'UI_REQUEST_LIGHT_DEVICES' };
+  | { type: 'UI_REQUEST_LIGHT_DEVICES' }
+  | { type: 'UI_IEM_SAVE'; bus: Record<string, unknown> }
+  | { type: 'UI_IEM_REGEN_TOKEN'; busId: string }
+  | { type: 'UI_IEM_SAVE_DEFAULT'; busId: string }
+  | { type: 'UI_IEM_KICK_ALL' };
 
 export interface UiStateMessage {
   type: 'UI_STATE';
@@ -97,6 +103,19 @@ export interface UiStateMessage {
     musicReason: string;
     inputMode: 'multitrack' | 'stereo-meters';
   };
+  iemBuses: Array<{
+    busId: string;
+    label: string;
+    enabled: boolean;
+    pinCode: string;
+    accessToken: string;
+    visibleChannels: string[];
+    maxLevelDb: number;
+    ownChannelId: string;
+    url: string;
+    connectedCount: number;
+  }>;
+  iemConnectedCount: number;
 }
 
 export interface UiStyleDocMessage {
@@ -114,6 +133,7 @@ export class UiWsServer {
   private engine: Stage1Engine;
   private readonly runtime: UiRuntime | null;
   private readonly light: LightSyncRuntime | null;
+  private iem: IemHub | null;
   private readonly host: string;
   private readonly port: number;
   private server: WebSocketServer | null = null;
@@ -137,6 +157,11 @@ export class UiWsServer {
     this.host = options.host ?? '0.0.0.0';
     this.port = options.port ?? UI_WS_PORT;
     this.light = options.light ?? null;
+    this.iem = options.iem ?? null;
+  }
+
+  setIem(iem: IemHub): void {
+    this.iem = iem;
   }
 
   async start(): Promise<void> {
@@ -304,6 +329,7 @@ export class UiWsServer {
       }
       await this.runtime.connectConsole(message.target, message.host);
       this.engine = this.runtime.engine;
+      this.iem?.setEngine(this.engine);
       this.bindPhysical();
       this.send(socket, {
         type: 'COMMAND_RESULT',
@@ -438,6 +464,36 @@ export class UiWsServer {
       await this.broadcastState();
       return;
     }
+    if (message.type === 'UI_IEM_SAVE') {
+      const iem = this.requireIem();
+      const bus = message.bus ?? {};
+      await iem.saveAdminBus({
+        busId: String(bus.busId ?? ''),
+        ...(typeof bus.label === 'string' ? { label: bus.label } : {}),
+        ...(typeof bus.enabled === 'boolean' ? { enabled: bus.enabled } : {}),
+        ...(typeof bus.pinCode === 'string' ? { pinCode: bus.pinCode } : {}),
+        ...(Array.isArray(bus.visibleChannels) ? { visibleChannels: bus.visibleChannels.map(String) } : {}),
+        ...(typeof bus.maxLevelDb === 'number' ? { maxLevelDb: bus.maxLevelDb } : {}),
+        ...(typeof bus.ownChannelId === 'string' ? { ownChannelId: bus.ownChannelId } : {}),
+      });
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_IEM_REGEN_TOKEN') {
+      await this.requireIem().regenerateToken(message.busId);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_IEM_SAVE_DEFAULT') {
+      await this.requireIem().saveDefaultBalance(message.busId);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_IEM_KICK_ALL') {
+      this.requireIem().kickAll();
+      await this.broadcastState();
+      return;
+    }
     if (message.type === 'COMMAND_UNDO') {
       const cmdId = 'cmdId' in message && message.cmdId ? message.cmdId : 'ui-undo';
       const snapshotId =
@@ -480,7 +536,14 @@ export class UiWsServer {
       afs2Enabled,
       ...this.feedbackFields(),
       lightSync: this.lightFields(),
+      iemBuses: this.iem ? await this.iem.adminBuses() : [],
+      iemConnectedCount: this.iem?.connectedCount() ?? 0,
     };
+  }
+
+  private requireIem(): IemHub {
+    if (!this.iem) throw new Error('개인 인이어 서버가 없습니다');
+    return this.iem;
   }
 
   /** 설정 화면에 보여 줄 아이패드 접속 주소 */

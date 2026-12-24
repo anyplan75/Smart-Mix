@@ -51,6 +51,21 @@ export interface UiStateMessage {
   feedbackPath: 'afs2' | 'eq-notch';
   feedbackFilters: UiFeedbackFilter[];
   lightSync?: UiLightSyncState;
+  iemBuses?: UiIemBus[];
+  iemConnectedCount?: number;
+}
+
+export interface UiIemBus {
+  busId: string;
+  label: string;
+  enabled: boolean;
+  pinCode: string;
+  accessToken: string;
+  visibleChannels: string[];
+  maxLevelDb: number;
+  ownChannelId: string;
+  url: string;
+  connectedCount: number;
 }
 
 export interface UiLightDevice {

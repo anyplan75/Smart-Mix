@@ -19,6 +19,7 @@ import {
   type UiStyleDocument,
   type UiFeedbackFilter,
   type UiLightSyncState,
+  type UiIemBus,
 } from './protocol.js';
 
 export interface EngineViewState {
@@ -45,6 +46,8 @@ export interface EngineViewState {
   feedbackFilters: UiFeedbackFilter[];
   styleDoc: UiStyleDocument | null;
   lightSync: UiLightSyncState;
+  iemBuses: UiIemBus[];
+  iemConnectedCount: number;
 }
 
 const emptyState: EngineViewState = {
@@ -83,6 +86,8 @@ const emptyState: EngineViewState = {
     musicReason: '연동이 꺼져 있습니다',
     inputMode: 'multitrack',
   },
+  iemBuses: [],
+  iemConnectedCount: 0,
 };
 
 export function useEngineSocket(): {
@@ -147,6 +152,8 @@ export function useEngineSocket(): {
             feedbackPath: stateMsg.feedbackPath ?? prev.feedbackPath,
             feedbackFilters: stateMsg.feedbackFilters ?? prev.feedbackFilters,
             lightSync: stateMsg.lightSync ?? prev.lightSync,
+            iemBuses: stateMsg.iemBuses ?? prev.iemBuses,
+            iemConnectedCount: stateMsg.iemConnectedCount ?? prev.iemConnectedCount,
           }));
           return;
         }
