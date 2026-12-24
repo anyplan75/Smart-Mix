@@ -88,3 +88,74 @@ export interface StyleApplyPreview {
   eq: EqBandState[];
   compressor: CompressorState;
 }
+
+/** 현장 간편 화면에 보여 줄 스타일 카드 */
+export interface LiveStyleCard {
+  id: string;
+  name: string;
+  hint: string;
+  rules: StyleRule[];
+}
+
+/**
+ * 예배·공연에서 자주 쓰는 스타일.
+ * 숫자는 "지금 값에서 몇 dB"라는 상대값입니다.
+ */
+export const LIVE_STYLE_CARDS: readonly LiveStyleCard[] = [
+  {
+    id: 'worship',
+    name: '찬양팀',
+    hint: '노래와 연주를 앞으로 올립니다',
+    rules: [
+      { roleId: '인도자', deltaDb: 0, eq: [] },
+      { roleId: '보컬', deltaDb: 1.5, eq: [] },
+      { roleId: '건반', deltaDb: 1, eq: [] },
+      { roleId: '설교자', deltaDb: -2, eq: [] },
+    ],
+  },
+  {
+    id: 'sermon',
+    name: '설교',
+    hint: '말씀 마이크를 또렷하게 올립니다',
+    rules: [
+      { roleId: '설교자', deltaDb: 2, eq: [] },
+      { roleId: '인도자', deltaDb: 1, eq: [] },
+      { roleId: '보컬', deltaDb: -3, eq: [] },
+      { roleId: '건반', deltaDb: -2, eq: [] },
+    ],
+  },
+  {
+    id: 'prayer',
+    name: '기도회',
+    hint: '기도와 인도 목소리를 남기고 반주를 줄입니다',
+    rules: [
+      { roleId: '설교자', deltaDb: 1, eq: [] },
+      { roleId: '인도자', deltaDb: 1, eq: [] },
+      { roleId: '보컬', deltaDb: -2, eq: [] },
+      { roleId: '건반', deltaDb: -3, eq: [] },
+    ],
+  },
+  {
+    id: 'video',
+    name: '영상 상영',
+    hint: '영상 소리를 살리고 마이크는 줄입니다',
+    rules: [
+      { roleId: '재생', deltaDb: 2, eq: [] },
+      { roleId: '보컬', deltaDb: -4, eq: [] },
+      { roleId: '건반', deltaDb: -3, eq: [] },
+      { roleId: '설교자', deltaDb: -2, eq: [] },
+    ],
+  },
+];
+
+/** 설정 화면 역할 드롭다운에 쓰는 이름 */
+export const LIVE_ROLE_OPTIONS: readonly string[] = [
+  '',
+  '인도자',
+  '보컬',
+  '건반',
+  '설교자',
+  '재생',
+  '성가대',
+  '기타',
+];

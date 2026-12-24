@@ -15,7 +15,9 @@ body,
 button,
 [role='button'],
 input[type='range'],
-.fader {
+.fader,
+select,
+input[type='checkbox'] {
   min-height: 44px;
   min-width: 44px;
   touch-action: manipulation;
@@ -27,4 +29,38 @@ input[type='range'],
 .fader {
   touch-action: none;
   overscroll-behavior: none;
+}
+
+.live-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (orientation: landscape) and (min-width: 900px) {
+  .live-grid {
+    grid-template-columns: 240px minmax(0, 1fr) 320px;
+    align-items: start;
+  }
+}
+
+.fader {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 44px;
+  height: 180px;
+}
+
+.manual-blink {
+  border: 2px solid #f59e0b;
+  animation: manual-pulse 1s ease-in-out infinite;
+}
+
+@keyframes manual-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.45);
+  }
 }

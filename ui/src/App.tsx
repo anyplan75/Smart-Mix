@@ -7,8 +7,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { StatusBar, type ScreenTab } from './StatusBar.js';
-import { ExpertScreen, SetupScreen, SimpleScreen } from './screens.js';
+import { ExpertScreen } from './screens.js';
 import { useEngineSocket } from './useEngineSocket.js';
+import { LiveView } from './views/LiveView.js';
+import { SetupView } from './views/SetupView.js';
 
 export function App() {
   const { view, send } = useEngineSocket();
@@ -17,8 +19,10 @@ export function App() {
 
   const kindLabel = useMemo(() => {
     if (!view.consoleState) return '콘솔 대기';
+    if (view.connectionTarget === 'MOCK_XR16') return '가상 XR16';
+    if (view.connectionTarget === 'MOCK_UI24R') return '가상 Ui24R';
     return view.consoleState.kind;
-  }, [view.consoleState]);
+  }, [view.consoleState, view.connectionTarget]);
 
   // 되돌리기는 직전 스냅샷이 생긴 뒤 1초 동안만 켭니다
   useEffect(() => {
@@ -51,12 +55,10 @@ export function App() {
           });
         }}
       />
-      <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
-        {tab === 'simple' ? <SimpleScreen state={view.consoleState} meters={view.meters} /> : null}
+      <main className="mx-auto flex max-w-7xl flex-col gap-4 p-4">
+        {tab === 'simple' ? <LiveView view={view} send={send} /> : null}
         {tab === 'expert' ? <ExpertScreen state={view.consoleState} /> : null}
-        {tab === 'setup' ? (
-          <SetupScreen state={view.consoleState} styleId={view.currentStyleId} />
-        ) : null}
+        {tab === 'setup' ? <SetupView view={view} send={send} /> : null}
         {view.lastSummary ? (
           <p className="text-sm text-slate-400">최근 결과: {view.lastSummary}</p>
         ) : null}

@@ -6,7 +6,7 @@
 
 - `shared` — 콘솔 상태, 인터컴 메시지, 스타일 규칙 타입
 - `engine` — 가상 콘솔, 기기별 연결기, 안전장치, 인터컴 서버(9100), 화면 서버(9101)
-- `ui` — 원격 제어 화면 뼈대 (React · Vite · Tailwind)
+- `ui` — 원격 제어 화면. 현장 간편, 전문가 세부 자리, 기기·역할 설정 (React · Vite · Tailwind)
 
 ## 실행 (macOS · Windows 공통)
 

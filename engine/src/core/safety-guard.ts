@@ -15,7 +15,7 @@ export const MANUAL_OVERRIDE_MS = 5000;
 /** 한 번에 이만큼 이상 키우면 자동 실행하지 않습니다 */
 export const DANGEROUS_BOOST_DB = 6;
 
-export type AutoCommandSource = 'style' | 'auto';
+export type AutoCommandSource = 'style' | 'auto' | 'manual';
 
 export type SafetyDecision =
   | { action: 'ALLOW' }
@@ -55,6 +55,10 @@ export function evaluateChannelCommand(
   const channel = state.channels[command.channelId];
   if (!channel) {
     return { action: 'SKIP', reason: 'RECALL_SAFE', channelId: command.channelId };
+  }
+  // 화면에서 사람이 직접 민 페이더는 보호 잠금·물리 우선권보다 앞에 둡니다
+  if (command.source === 'manual') {
+    return { action: 'ALLOW' };
   }
   if (channel.recallSafe) {
     return { action: 'SKIP', reason: 'RECALL_SAFE', channelId: command.channelId };

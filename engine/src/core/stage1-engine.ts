@@ -7,11 +7,16 @@
  * 가상 콘솔에 적용하고 다시 읽어 확인합니다.
  */
 
-import type { CommandResultMessage, ConsoleState } from '@console-ai-hub/shared';
+import {
+  LIVE_STYLE_CARDS,
+  type CommandResultMessage,
+  type ConsoleState,
+} from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter, ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import { OscConsoleAdapter } from '../adapters/osc-console-adapter.js';
 import { parseStage1Command, roleMatches } from './command-parser.js';
 import { nearlyEqual } from './units.js';
+import { rampChannelFader } from './ramper.js';
 import {
   evaluateChannelCommand,
   evaluateMuteAll,
@@ -19,12 +24,35 @@ import {
 } from './safety-guard.js';
 import { SnapshotStore, UNDO_DEADLINE_MS } from './snapshot.js';
 
+export type PermissionMode = 'director' | 'performer';
+
+export interface UiLogEntry {
+  id: string;
+  timestamp: number;
+  text: string;
+  cmdId?: string;
+  status?: CommandResultMessage['status'] | 'ANALYZING' | 'INFO';
+  pendingConfirm?: boolean;
+}
+
 export interface Stage1EngineOptions {
   adapter: BaseConsoleAdapter;
 }
 
+interface PendingAction {
+  cmdId: string;
+  kind: 'param' | 'style' | 'muteAll' | 'boost';
+  channelId?: string;
+  param?: ChannelParam;
+  value?: ChannelParamValue;
+  styleId?: string;
+  roleQuery?: string;
+  deltaDb?: number;
+  targetDb?: number;
+}
+
 export class Stage1Engine {
-  private readonly adapter: BaseConsoleAdapter;
+  private adapter: BaseConsoleAdapter;
   private readonly snapshots = new SnapshotStore();
   private lastAppliedCmdId: string | null = null;
   private lastSnapshotId: string | null = null;
@@ -33,9 +61,31 @@ export class Stage1Engine {
   private liveLock = false;
   private currentStyleId = 'default';
   private offlinePrep = false;
+  private permissionMode: PermissionMode = 'director';
+  private connectionTarget = 'MOCK_XR16';
+  private connectionHost = '127.0.0.1';
+  private readonly pending = new Map<string, PendingAction>();
+  private readonly logs: UiLogEntry[] = [];
+  private physicalHook: (() => void) | null = null;
 
   constructor(options: Stage1EngineOptions) {
     this.adapter = options.adapter;
+  }
+
+  getAdapter(): BaseConsoleAdapter {
+    return this.adapter;
+  }
+
+  /** 설정 화면에서 콘솔을 바꿀 때 연결기를 갈아 끼웁니다 */
+  async replaceAdapter(adapter: BaseConsoleAdapter): Promise<void> {
+    try {
+      await this.adapter.disconnect();
+    } catch {
+      // 이미 끊긴 연결은 무시합니다
+    }
+    this.adapter = adapter;
+    this.state = null;
+    await this.start();
   }
 
   async start(): Promise<void> {
@@ -49,6 +99,10 @@ export class Stage1Engine {
 
   async stop(): Promise<void> {
     await this.adapter.disconnect();
+  }
+
+  onPhysicalNotice(callback: () => void): void {
+    this.physicalHook = callback;
   }
 
   /** 시험용: 채널에 역할 표찰을 붙입니다 */
@@ -96,6 +150,36 @@ export class Stage1Engine {
 
   setOfflinePrep(enabled: boolean): void {
     this.offlinePrep = enabled;
+    this.pushLog(enabled ? '오프라인 준비 모드로 바꿨습니다' : '오프라인 준비 모드를 해제했습니다', 'INFO');
+  }
+
+  getPermissionMode(): PermissionMode {
+    return this.permissionMode;
+  }
+
+  setPermissionMode(mode: PermissionMode): void {
+    this.permissionMode = mode;
+    this.pushLog(
+      mode === 'director' ? '감독용 전체 제어로 바꿨습니다' : '연주자용 화면으로 바꿨습니다',
+      'INFO',
+    );
+  }
+
+  getConnectionTarget(): string {
+    return this.connectionTarget;
+  }
+
+  getConnectionHost(): string {
+    return this.connectionHost;
+  }
+
+  setConnectionInfo(target: string, host: string): void {
+    this.connectionTarget = target;
+    this.connectionHost = host;
+  }
+
+  getLogs(): UiLogEntry[] {
+    return this.logs.map((item) => ({ ...item }));
   }
 
   /** 화면이 처음 붙을 때 보낼 전체 상태 */
@@ -131,156 +215,222 @@ export class Stage1Engine {
     channelId: string,
     param: ChannelParam,
     value: ChannelParamValue,
+    options: { confirmed?: boolean; manual?: boolean } = {},
   ): Promise<CommandResultMessage> {
     const cmdId = `ui-${Date.now()}`;
+    if (this.permissionMode === 'performer' && param !== 'faderDb') {
+      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
+    }
     const state = await this.getUiState();
     const channel = state.channels[channelId];
     if (!channel) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: `없는 채널입니다: ${channelId}`,
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', `없는 채널입니다: ${channelId}`, false);
     }
-    if (this.liveLock && param === 'mute' && value === true) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'NEED_CONFIRM',
-        summary: '라이브 잠금 중에는 음소거를 바로 실행하지 않습니다',
-        verifiedByConsole: false,
-      };
+    if (!options.confirmed && this.liveLock && param === 'mute' && value === true) {
+      this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param, value });
+      return this.result(cmdId, 'NEED_CONFIRM', '라이브 잠금 중에는 음소거를 바로 실행하지 않습니다', false, true);
     }
     const decision = evaluateChannelCommand(state, {
-      source: 'auto',
+      source: options.manual ? 'manual' : 'auto',
       channelId,
       param,
       value,
     });
     if (decision.action === 'SKIP') {
-      return {
-        type: 'COMMAND_RESULT',
+      return this.result(
         cmdId,
-        status: 'FAILED',
-        summary:
-          decision.reason === 'MANUAL_OVERRIDE'
-            ? '물리 페이더 조작 직후라 5초 동안 자동 명령을 보류합니다'
-            : '잠긴 채널이라 값을 바꾸지 않습니다',
-        verifiedByConsole: false,
-      };
+        'FAILED',
+        decision.reason === 'MANUAL_OVERRIDE'
+          ? '물리 페이더 조작 직후라 5초 동안 자동 명령을 보류합니다'
+          : '잠긴 채널이라 값을 바꾸지 않습니다',
+        false,
+      );
     }
-    if (decision.action === 'NEED_CONFIRM' || (this.liveLock && decision.action === 'ALLOW' && param === 'faderDb' && typeof value === 'number' && value - channel.faderDb >= 6)) {
-      return {
-        type: 'COMMAND_RESULT',
+    const largeBoost =
+      param === 'faderDb' && typeof value === 'number' && value - channel.faderDb >= 6;
+    if (
+      !options.confirmed &&
+      (decision.action === 'NEED_CONFIRM' || (this.liveLock && decision.action === 'ALLOW' && largeBoost))
+    ) {
+      this.pending.set(cmdId, { cmdId, kind: 'param', channelId, param, value });
+      return this.result(
         cmdId,
-        status: 'NEED_CONFIRM',
-        summary: decision.action === 'NEED_CONFIRM' ? decision.summary : '라이브 잠금 중 큰 음량 변경은 확인이 필요합니다',
-        verifiedByConsole: false,
-      };
+        'NEED_CONFIRM',
+        decision.action === 'NEED_CONFIRM' ? decision.summary : '라이브 잠금 중 큰 음량 변경은 확인이 필요합니다',
+        false,
+        true,
+      );
     }
-    const snapshotId = this.snapshots.capture(state);
-    await this.adapter.setChannelParam(channelId, param, value);
-    const verifiedValue = await this.adapter.readBackParam(channelId, param);
-    const verified =
-      typeof value === 'number' && typeof verifiedValue === 'number'
-        ? nearlyEqual(verifiedValue, value, 0.3)
-        : verifiedValue === value;
-    if (verified) {
-      this.rememberSnapshot(cmdId, snapshotId);
-    }
-    return {
-      type: 'COMMAND_RESULT',
-      cmdId,
-      status: verified ? 'APPLIED' : 'FAILED',
-      ...(verified ? { undoSnapshotId: snapshotId } : {}),
-      summary: verified ? `${channelId} ${param} 값을 바꿨습니다` : '콘솔에서 바뀐 값을 확인하지 못했습니다',
-      verifiedByConsole: verified,
-    };
+    return this.writeParam(cmdId, state, channelId, param, value);
   }
 
   setRecallSafe(channelId: string, recallSafe: boolean): CommandResultMessage {
     const cmdId = `ui-safe-${Date.now()}`;
     const channel = this.state?.channels[channelId];
     if (!channel) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: `없는 채널입니다: ${channelId}`,
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', `없는 채널입니다: ${channelId}`, false);
     }
     channel.recallSafe = recallSafe;
     this.writeAdapterRecallSafe(channelId, recallSafe);
-    return {
-      type: 'COMMAND_RESULT',
+    return this.result(
       cmdId,
-      status: 'APPLIED',
-      summary: recallSafe ? `${channelId} 채널을 보호 잠금했습니다` : `${channelId} 채널 보호 잠금을 풀었습니다`,
-      verifiedByConsole: true,
-    };
+      'APPLIED',
+      recallSafe ? `${channelId} 채널을 보호 잠금했습니다` : `${channelId} 채널 보호 잠금을 풀었습니다`,
+      true,
+    );
   }
 
   setStyle(styleId: string): CommandResultMessage {
     this.currentStyleId = styleId;
+    return this.result(`ui-style-${Date.now()}`, 'APPLIED', `스타일을 ${styleId}(으)로 바꿨습니다`, true);
+  }
+
+  /** 스타일 카드: 잠금이면 확인을 받고, 아니면 페이더를 천천히 옮깁니다 */
+  async applyStyle(styleId: string, confirmed = false): Promise<CommandResultMessage> {
+    const cmdId = `ui-style-${Date.now()}`;
+    const card = LIVE_STYLE_CARDS.find((item) => item.id === styleId);
+    if (!card) {
+      return this.result(cmdId, 'FAILED', `없는 스타일입니다: ${styleId}`, false);
+    }
+    if (this.permissionMode === 'performer') {
+      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 스타일을 바꿀 수 없습니다', false);
+    }
+    if (this.liveLock && !confirmed) {
+      this.pending.set(cmdId, { cmdId, kind: 'style', styleId });
+      return this.result(cmdId, 'NEED_CONFIRM', `${card.name} 스타일로 바꾸려면 확인이 필요합니다`, false, true);
+    }
+    const state = await this.getUiState();
+    const snapshotId = this.snapshots.capture(state);
+    let changed = 0;
+    for (const channel of Object.values(state.channels)) {
+      const rule = card.rules.find((item) => roleMatches(item.roleId, channel.role, channel.name));
+      if (!rule || rule.deltaDb === 0) continue;
+      const decision = evaluateChannelCommand(state, {
+        source: 'style',
+        channelId: channel.channelId,
+        param: 'faderDb',
+        value: channel.faderDb + rule.deltaDb,
+      });
+      if (decision.action !== 'ALLOW') continue;
+      const target = channel.faderDb + rule.deltaDb;
+      await rampChannelFader(this.adapter, channel.channelId, channel.faderDb, target);
+      const verifiedValue = Number(await this.adapter.readBackParam(channel.channelId, 'faderDb'));
+      if (!nearlyEqual(verifiedValue, target, 0.4)) {
+        return this.result(cmdId, 'FAILED', `${channel.channelId} 스타일 값을 콘솔에서 확인하지 못했습니다`, false);
+      }
+      changed += 1;
+    }
+    this.currentStyleId = styleId;
+    this.rememberSnapshot(cmdId, snapshotId);
+    this.pushLog(`${card.name} 스타일로 바꿨습니다. 움직인 채널 ${changed}개`, 'APPLIED', cmdId);
     return {
       type: 'COMMAND_RESULT',
-      cmdId: `ui-style-${Date.now()}`,
+      cmdId,
       status: 'APPLIED',
-      summary: `스타일을 ${styleId}(으)로 바꿨습니다`,
+      undoSnapshotId: snapshotId,
+      summary: `${card.name} 스타일로 바꿨습니다`,
       verifiedByConsole: true,
     };
   }
 
+  async saveChannelSetup(
+    rows: Array<{ channelId: string; name: string; role: string; recallSafe: boolean }>,
+  ): Promise<CommandResultMessage> {
+    const cmdId = `ui-setup-${Date.now()}`;
+    if (this.permissionMode === 'performer') {
+      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 역할 표를 저장할 수 없습니다', false);
+    }
+    for (const row of rows) {
+      const channel = this.state?.channels[row.channelId];
+      if (!channel) continue;
+      if (row.name !== channel.name) {
+        await this.adapter.setChannelParam(row.channelId, 'name', row.name);
+        const verified = String(await this.adapter.readBackParam(row.channelId, 'name'));
+        if (verified !== row.name) {
+          return this.result(cmdId, 'FAILED', `${row.channelId} 이름을 콘솔에서 확인하지 못했습니다`, false);
+        }
+        channel.name = row.name;
+      }
+      this.assignRole(row.channelId, row.role);
+      this.setRecallSafe(row.channelId, row.recallSafe);
+    }
+    this.pushLog('채널 이름·역할·보호 잠금을 저장했습니다', 'APPLIED', cmdId);
+    return this.result(cmdId, 'APPLIED', '채널 설정을 저장했습니다', true);
+  }
+
   async handleCommand(cmdId: string, text: string): Promise<CommandResultMessage> {
+    this.pushLog(`명령 접수: ${text}`, 'ANALYZING', cmdId);
     const parsed = parseStage1Command(text);
     if (parsed.kind === 'MUTE_ALL') {
       const decision = evaluateMuteAll({ source: 'auto', type: 'MUTE_ALL' });
-      return {
-        type: 'COMMAND_RESULT',
+      this.pending.set(cmdId, { cmdId, kind: 'muteAll' });
+      return this.result(
         cmdId,
-        status: 'NEED_CONFIRM',
-        summary: decision.action === 'NEED_CONFIRM' ? decision.summary : '전체 음소거는 확인이 필요합니다',
-        verifiedByConsole: false,
-      };
+        'NEED_CONFIRM',
+        decision.action === 'NEED_CONFIRM' ? decision.summary : '전체 음소거는 확인이 필요합니다',
+        false,
+        true,
+      );
     }
     if (parsed.kind === 'UNDO') {
-      return this.undoLast(cmdId);
+      const result = await this.undoLast(cmdId);
+      this.pushLog(result.summary, result.status, cmdId);
+      return result;
     }
     if (parsed.kind === 'BOOST_ROLE') {
-      return this.boostRole(cmdId, parsed.roleQuery, parsed.deltaDb);
+      const result = await this.boostRole(cmdId, parsed.roleQuery, parsed.deltaDb);
+      if (result.status !== 'NEED_CONFIRM') {
+        this.pushLog(result.summary, result.status, cmdId);
+      }
+      return result;
     }
-    return {
-      type: 'COMMAND_RESULT',
-      cmdId,
-      status: 'FAILED',
-      summary: `아직 이해하지 못한 명령입니다: ${text}`,
-      verifiedByConsole: false,
-    };
+    const failed = this.result(cmdId, 'FAILED', `아직 이해하지 못한 명령입니다: ${text}`, false);
+    this.pushLog(failed.summary, 'FAILED', cmdId);
+    return failed;
+  }
+
+  async confirmPending(cmdId: string): Promise<CommandResultMessage> {
+    const pending = this.pending.get(cmdId);
+    if (!pending) {
+      return this.result(cmdId, 'FAILED', '확인할 명령이 없습니다', false);
+    }
+    this.pending.delete(cmdId);
+    this.markLogConfirmed(cmdId);
+    if (pending.kind === 'style' && pending.styleId) {
+      return this.applyStyle(pending.styleId, true);
+    }
+    if (pending.kind === 'param' && pending.channelId && pending.param !== undefined && pending.value !== undefined) {
+      return this.applyUiParam(pending.channelId, pending.param, pending.value, {
+        confirmed: true,
+        manual: true,
+      });
+    }
+    if (pending.kind === 'muteAll') {
+      return this.applyMuteAll(cmdId);
+    }
+    if (pending.kind === 'boost' && pending.channelId && pending.targetDb !== undefined) {
+      const state = await this.getUiState();
+      return this.writeParam(cmdId, state, pending.channelId, 'faderDb', pending.targetDb);
+    }
+    return this.result(cmdId, 'FAILED', '확인할 명령을 실행하지 못했습니다', false);
+  }
+
+  cancelPending(cmdId: string): CommandResultMessage {
+    this.pending.delete(cmdId);
+    this.markLogConfirmed(cmdId);
+    const result = this.result(cmdId, 'FAILED', '확인이 필요한 명령을 취소했습니다', false);
+    this.pushLog(result.summary, 'FAILED', cmdId);
+    return result;
   }
 
   async undoByTarget(cmdId: string, undoSnapshotId?: string): Promise<CommandResultMessage> {
     const snapshotId = undoSnapshotId ?? this.getLastSnapshotId();
     if (!snapshotId) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: '되돌릴 기록이 없습니다',
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', '되돌릴 기록이 없습니다', false);
     }
     if (!this.snapshots.isFresh(snapshotId, UNDO_DEADLINE_MS)) {
       this.clearSnapshot();
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: '1초가 지나 되돌릴 수 없습니다',
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', '1초가 지나 되돌릴 수 없습니다', false);
     }
     try {
       const restored = await this.snapshots.undo(snapshotId, this.adapter);
@@ -303,13 +453,7 @@ export class Stage1Engine {
         verifiedByConsole: verified,
       };
     } catch (error) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: error instanceof Error ? error.message : '되돌리기에 실패했습니다',
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', error instanceof Error ? error.message : '되돌리기에 실패했습니다', false);
     }
   }
 
@@ -335,13 +479,7 @@ export class Stage1Engine {
       roleMatches(roleQuery, item.role, item.name),
     );
     if (!channel) {
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: `${roleQuery} 역할 채널을 찾지 못했습니다`,
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', `${roleQuery} 역할 채널을 찾지 못했습니다`, false);
     }
     const current = Number(await this.adapter.readBackParam(channel.channelId, 'faderDb'));
     channel.faderDb = current;
@@ -357,27 +495,40 @@ export class Stage1Engine {
         decision.reason === 'MANUAL_OVERRIDE'
           ? '물리 페이더 조작 직후라 5초 동안 자동 명령을 보류합니다'
           : '잠긴 채널이라 자동 명령을 적용하지 않습니다';
-      return {
-        type: 'COMMAND_RESULT',
-        cmdId,
-        status: 'FAILED',
-        summary: reason,
-        verifiedByConsole: false,
-      };
+      return this.result(cmdId, 'FAILED', reason, false);
     }
     if (decision.action === 'NEED_CONFIRM') {
-      return {
-        type: 'COMMAND_RESULT',
+      this.pending.set(cmdId, {
         cmdId,
-        status: 'NEED_CONFIRM',
-        summary: decision.summary,
-        verifiedByConsole: false,
-      };
+        kind: 'boost',
+        channelId: channel.channelId,
+        targetDb: target,
+        roleQuery,
+        deltaDb,
+      });
+      return this.result(cmdId, 'NEED_CONFIRM', decision.summary, false, true);
     }
+    const written = await this.writeParam(cmdId, state, channel.channelId, 'faderDb', target);
+    if (written.status === 'APPLIED') {
+      written.summary = `${channel.channelId} 페이더를 ${deltaDb} dB 올렸습니다`;
+    }
+    return written;
+  }
+
+  private async writeParam(
+    cmdId: string,
+    state: ConsoleState,
+    channelId: string,
+    param: ChannelParam,
+    value: ChannelParamValue,
+  ): Promise<CommandResultMessage> {
     const snapshotId = this.snapshots.capture(state);
-    await this.adapter.setChannelParam(channel.channelId, 'faderDb', target);
-    const verifiedValue = Number(await this.adapter.readBackParam(channel.channelId, 'faderDb'));
-    const verified = nearlyEqual(verifiedValue, target, 0.3);
+    await this.adapter.setChannelParam(channelId, param, value);
+    const verifiedValue = await this.adapter.readBackParam(channelId, param);
+    const verified =
+      typeof value === 'number' && typeof verifiedValue === 'number'
+        ? nearlyEqual(verifiedValue, value, 0.3)
+        : verifiedValue === value;
     if (verified) {
       this.rememberSnapshot(cmdId, snapshotId);
     }
@@ -386,11 +537,33 @@ export class Stage1Engine {
       cmdId,
       status: verified ? 'APPLIED' : 'FAILED',
       ...(verified ? { undoSnapshotId: snapshotId } : {}),
-      summary: verified
-        ? `${channel.channelId} 페이더를 ${deltaDb} dB 올렸습니다`
-        : '콘솔에서 바뀐 값을 확인하지 못했습니다',
+      summary: verified ? `${channelId} ${param} 값을 바꿨고 콘솔에서 확인했습니다` : '콘솔에서 바뀐 값을 확인하지 못했습니다',
       verifiedByConsole: verified,
     };
+  }
+
+  private async applyMuteAll(cmdId: string): Promise<CommandResultMessage> {
+    const state = await this.getUiState();
+    const snapshotId = this.snapshots.capture(state);
+    for (const channel of Object.values(state.channels)) {
+      if (channel.recallSafe) continue;
+      await this.adapter.setChannelParam(channel.channelId, 'mute', true);
+      const verified = Boolean(await this.adapter.readBackParam(channel.channelId, 'mute'));
+      if (!verified) {
+        return this.result(cmdId, 'FAILED', `${channel.channelId} 음소거를 콘솔에서 확인하지 못했습니다`, false);
+      }
+    }
+    this.rememberSnapshot(cmdId, snapshotId);
+    const result = {
+      type: 'COMMAND_RESULT' as const,
+      cmdId,
+      status: 'APPLIED' as const,
+      undoSnapshotId: snapshotId,
+      summary: '전체 음소거를 실행하고 콘솔에서 확인했습니다',
+      verifiedByConsole: true,
+    };
+    this.pushLog(result.summary, 'APPLIED', cmdId);
+    return result;
   }
 
   private rememberSnapshot(cmdId: string, snapshotId: string): void {
@@ -419,6 +592,44 @@ export class Stage1Engine {
     markManualOverride(channel);
     if (this.adapter instanceof OscConsoleAdapter) {
       this.adapter.setManualOverrideUntil(channelId, channel.manualOverrideUntil);
+    }
+    this.physicalHook?.();
+  }
+
+  private result(
+    cmdId: string,
+    status: CommandResultMessage['status'],
+    summary: string,
+    verifiedByConsole: boolean,
+    pendingConfirm = false,
+  ): CommandResultMessage {
+    if (pendingConfirm) {
+      this.pushLog(summary, 'NEED_CONFIRM', cmdId, true);
+    }
+    return { type: 'COMMAND_RESULT', cmdId, status, summary, verifiedByConsole };
+  }
+
+  private pushLog(
+    text: string,
+    status: UiLogEntry['status'],
+    cmdId?: string,
+    pendingConfirm = false,
+  ): void {
+    const entry: UiLogEntry = {
+      id: `log-${Date.now()}-${this.logs.length}`,
+      timestamp: Date.now(),
+      text,
+    };
+    if (status) entry.status = status;
+    if (cmdId) entry.cmdId = cmdId;
+    if (pendingConfirm) entry.pendingConfirm = true;
+    this.logs.push(entry);
+    if (this.logs.length > 80) this.logs.shift();
+  }
+
+  private markLogConfirmed(cmdId: string): void {
+    for (const item of this.logs) {
+      if (item.cmdId === cmdId) item.pendingConfirm = false;
     }
   }
 }

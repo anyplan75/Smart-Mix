@@ -10,9 +10,12 @@ import type { ConsoleState } from '@console-ai-hub/shared';
 import {
   RECONNECT_MS,
   engineSocketUrl,
+  type PermissionMode,
   type UiInboundMessage,
+  type UiLogEntry,
   type UiMeterMessage,
   type UiStateMessage,
+  type UiStyleCard,
 } from './protocol.js';
 
 export interface EngineViewState {
@@ -22,6 +25,11 @@ export interface EngineViewState {
   lastSnapshotId: string | null;
   currentStyleId: string;
   offlinePrep: boolean;
+  permissionMode: PermissionMode;
+  connectionTarget: string;
+  connectionHost: string;
+  styles: UiStyleCard[];
+  logs: UiLogEntry[];
   meters: Record<string, number>;
   lastSummary: string;
 }
@@ -33,6 +41,11 @@ const emptyState: EngineViewState = {
   lastSnapshotId: null,
   currentStyleId: 'default',
   offlinePrep: true,
+  permissionMode: 'director',
+  connectionTarget: 'MOCK_XR16',
+  connectionHost: '127.0.0.1',
+  styles: [],
+  logs: [],
   meters: {},
   lastSummary: '',
 };
@@ -68,7 +81,6 @@ export function useEngineSocket(): {
       socketRef.current = socket;
 
       socket.addEventListener('open', () => {
-        // 예전에 닫힌 소켓의 소식은 무시합니다
         if (socketRef.current !== socket) return;
         setView((prev) => ({ ...prev, connected: true, offlinePrep: false }));
         socket.send(JSON.stringify({ type: 'UI_REQUEST_STATE' }));
@@ -87,6 +99,11 @@ export function useEngineSocket(): {
             lastSnapshotId: stateMsg.lastSnapshotId,
             currentStyleId: stateMsg.currentStyleId,
             offlinePrep: stateMsg.offlinePrep,
+            permissionMode: stateMsg.permissionMode ?? prev.permissionMode,
+            connectionTarget: stateMsg.connectionTarget ?? prev.connectionTarget,
+            connectionHost: stateMsg.connectionHost ?? prev.connectionHost,
+            styles: stateMsg.styles ?? prev.styles,
+            logs: stateMsg.logs ?? prev.logs,
           }));
           return;
         }
@@ -97,11 +114,17 @@ export function useEngineSocket(): {
         }
         if (message.type === 'COMMAND_RESULT') {
           setView((prev) => ({ ...prev, lastSummary: message.summary }));
+          return;
+        }
+        if (message.type === 'COMMAND_ACK') {
+          setView((prev) => ({
+            ...prev,
+            lastSummary: message.status === 'ANALYZING' ? '명령을 받았습니다' : '권한이 없어 명령을 거절했습니다',
+          }));
         }
       });
 
       socket.addEventListener('close', () => {
-        // 새 소켓이 이미 붙어 있으면, 옛 소켓이 닫혀도 상태를 지우지 않습니다
         if (socketRef.current !== socket) return;
         socketRef.current = null;
         setView((prev) => ({ ...prev, connected: false, offlinePrep: true }));

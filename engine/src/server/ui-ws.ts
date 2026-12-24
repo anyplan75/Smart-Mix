@@ -7,16 +7,23 @@
  */
 
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { CommandUndoMessage, ConsoleState } from '@console-ai-hub/shared';
+import {
+  LIVE_STYLE_CARDS,
+  type CommandAckMessage,
+  type CommandUndoMessage,
+  type ConsoleState,
+} from '@console-ai-hub/shared';
 import type { ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
-import type { Stage1Engine } from '../core/stage1-engine.js';
+import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
+import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
 export const METER_INTERVAL_MS = 40;
 
 export interface UiWsServerOptions {
-  engine: Stage1Engine;
+  engine?: Stage1Engine;
+  runtime?: UiRuntime;
   host?: string;
   port?: number;
 }
@@ -24,9 +31,19 @@ export interface UiWsServerOptions {
 type UiInbound =
   | { type: 'UI_SET_PARAM'; channelId: string; param: ChannelParam; value: ChannelParamValue }
   | { type: 'UI_SET_RECALL_SAFE'; channelId: string; recallSafe: boolean }
-  | { type: 'UI_SET_STYLE'; styleId: string }
+  | { type: 'UI_SET_STYLE'; styleId: string; confirmed?: boolean }
   | { type: 'UI_SET_LIVE_LOCK'; enabled: boolean }
   | { type: 'UI_SET_ROLE'; channelId: string; role: string }
+  | { type: 'UI_INTERCOM'; cmdId: string; text: string }
+  | { type: 'UI_CONFIRM'; cmdId: string }
+  | { type: 'UI_CANCEL'; cmdId: string }
+  | { type: 'UI_CONNECT'; target: UiConsoleTarget; host: string }
+  | { type: 'UI_OFFLINE_PREP' }
+  | {
+      type: 'UI_SAVE_SETUP';
+      rows: Array<{ channelId: string; name: string; role: string; recallSafe: boolean }>;
+    }
+  | { type: 'UI_SET_PERMISSION'; mode: PermissionMode }
   | CommandUndoMessage
   | { type: 'UI_REQUEST_STATE' };
 
@@ -37,6 +54,11 @@ export interface UiStateMessage {
   lastSnapshotId: string | null;
   currentStyleId: string;
   offlinePrep: boolean;
+  permissionMode: PermissionMode;
+  connectionTarget: string;
+  connectionHost: string;
+  styles: Array<{ id: string; name: string; hint: string }>;
+  logs: UiLogEntry[];
 }
 
 export interface UiMeterMessage {
@@ -46,7 +68,8 @@ export interface UiMeterMessage {
 }
 
 export class UiWsServer {
-  private readonly engine: Stage1Engine;
+  private engine: Stage1Engine;
+  private readonly runtime: UiRuntime | null;
   private readonly host: string;
   private readonly port: number;
   private server: WebSocketServer | null = null;
@@ -54,13 +77,22 @@ export class UiWsServer {
   private meterTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: UiWsServerOptions) {
-    this.engine = options.engine;
+    if (options.runtime) {
+      this.runtime = options.runtime;
+      this.engine = options.runtime.engine;
+    } else if (options.engine) {
+      this.runtime = null;
+      this.engine = options.engine;
+    } else {
+      throw new Error('화면 서버에는 엔진이 필요합니다');
+    }
     this.host = options.host ?? '0.0.0.0';
     this.port = options.port ?? UI_WS_PORT;
   }
 
   async start(): Promise<void> {
     if (this.server) return;
+    this.bindPhysical();
     const server = new WebSocketServer({ host: this.host, port: this.port });
     this.server = server;
     await new Promise<void>((resolve, reject) => {
@@ -99,6 +131,12 @@ export class UiWsServer {
     this.server = null;
   }
 
+  private bindPhysical(): void {
+    this.engine.onPhysicalNotice(() => {
+      void this.broadcastState();
+    });
+  }
+
   private async handleMessage(socket: WebSocket, raw: string): Promise<void> {
     let message: UiInbound;
     try {
@@ -125,7 +163,9 @@ export class UiWsServer {
       return;
     }
     if (message.type === 'UI_SET_PARAM') {
-      const result = await this.engine.applyUiParam(message.channelId, message.param, message.value);
+      const result = await this.engine.applyUiParam(message.channelId, message.param, message.value, {
+        manual: true,
+      });
       this.send(socket, result);
       await this.broadcastState();
       return;
@@ -137,7 +177,7 @@ export class UiWsServer {
       return;
     }
     if (message.type === 'UI_SET_STYLE') {
-      const result = this.engine.setStyle(message.styleId);
+      const result = await this.engine.applyStyle(message.styleId, Boolean(message.confirmed));
       this.send(socket, result);
       await this.broadcastState();
       return;
@@ -149,6 +189,64 @@ export class UiWsServer {
     }
     if (message.type === 'UI_SET_ROLE') {
       this.engine.assignRole(message.channelId, message.role);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_INTERCOM') {
+      const ack: CommandAckMessage = {
+        type: 'COMMAND_ACK',
+        cmdId: message.cmdId,
+        status: 'ANALYZING',
+      };
+      this.send(socket, ack);
+      const result = await this.engine.handleCommand(message.cmdId, message.text);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_CONFIRM') {
+      const result = await this.engine.confirmPending(message.cmdId);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_CANCEL') {
+      const result = this.engine.cancelPending(message.cmdId);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_CONNECT') {
+      if (!this.runtime) {
+        throw new Error('이 엔진은 화면에서 콘솔을 바꿀 수 없습니다');
+      }
+      await this.runtime.connectConsole(message.target, message.host);
+      this.engine = this.runtime.engine;
+      this.bindPhysical();
+      this.send(socket, {
+        type: 'COMMAND_RESULT',
+        cmdId: `ui-connect-${Date.now()}`,
+        status: 'APPLIED',
+        summary: '콘솔에 연결했습니다',
+        verifiedByConsole: true,
+      });
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_OFFLINE_PREP') {
+      if (this.runtime) await this.runtime.enterOfflinePrep();
+      else this.engine.setOfflinePrep(true);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SAVE_SETUP') {
+      const result = await this.engine.saveChannelSetup(message.rows);
+      this.send(socket, result);
+      await this.broadcastState();
+      return;
+    }
+    if (message.type === 'UI_SET_PERMISSION') {
+      this.engine.setPermissionMode(message.mode);
       await this.broadcastState();
       return;
     }
@@ -173,7 +271,6 @@ export class UiWsServer {
   }
 
   private async buildStateMessage(): Promise<UiStateMessage> {
-    // 콘솔을 다시 읽는 동안 1초가 지나지 않게, 되돌리기 번호는 먼저 적어 둡니다
     const lastSnapshotId = this.engine.getLastSnapshotId();
     const state = await this.engine.getUiState();
     return {
@@ -183,10 +280,16 @@ export class UiWsServer {
       lastSnapshotId,
       currentStyleId: this.engine.getCurrentStyleId(),
       offlinePrep: this.engine.isOfflinePrep(),
+      permissionMode: this.engine.getPermissionMode(),
+      connectionTarget: this.engine.getConnectionTarget(),
+      connectionHost: this.engine.getConnectionHost(),
+      styles: LIVE_STYLE_CARDS.map((item) => ({ id: item.id, name: item.name, hint: item.hint })),
+      logs: this.engine.getLogs(),
     };
   }
 
   private broadcastMeters(): void {
+    if (this.engine.isOfflinePrep()) return;
     const payload: UiMeterMessage = {
       type: 'UI_METERS',
       meters: this.engine.readMeters(),

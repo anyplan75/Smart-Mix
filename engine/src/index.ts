@@ -45,6 +45,7 @@ export { parseStage1Command } from './core/command-parser.js';
 export { Stage1Engine } from './core/stage1-engine.js';
 export { IntercomWsServer, INTERCOM_WS_PORT } from './server/intercom-ws.js';
 export { UiWsServer, UI_WS_PORT, METER_INTERVAL_MS } from './server/ui-ws.js';
+export { UiRuntime } from './server/ui-runtime.js';
 
 /** 엔진이 들고 있을 최소 상태 */
 export interface EngineSkeletonState {

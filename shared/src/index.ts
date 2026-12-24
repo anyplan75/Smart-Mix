@@ -42,6 +42,7 @@ export type {
   StyleRule,
   StyleProfile,
   StyleApplyPreview,
+  LiveStyleCard,
 } from './types/style-model.js';
 
-export { DEFAULT_ROLE_LABELS } from './types/style-model.js';
+export { DEFAULT_ROLE_LABELS, LIVE_STYLE_CARDS, LIVE_ROLE_OPTIONS } from './types/style-model.js';
