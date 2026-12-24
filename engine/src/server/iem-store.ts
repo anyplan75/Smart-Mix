@@ -9,8 +9,8 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { busIdFromIndex, type IemBusConfig } from '@console-ai-hub/shared';
+import { dataDir } from '../runtime-paths.js';
 
 export interface IemDefaultBalance {
   masterDb: number;
@@ -30,8 +30,7 @@ export interface IemStoreFile {
 
 export function iemStorePath(): string {
   if (process.env.SMART_MIX_IEM_STORE) return process.env.SMART_MIX_IEM_STORE;
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.join(here, '..', '..', 'data', 'iem-config.json');
+  return path.join(dataDir(), 'iem-config.json');
 }
 
 export function newAccessToken(): string {

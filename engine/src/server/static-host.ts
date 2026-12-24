@@ -23,6 +23,7 @@ import { LightSyncRuntime, rolesFromChannels } from '../audio/light-sync-runtime
 import { IemHub, IemWsServer } from './iem-ws.js';
 
 import { FIELD_HTTP_PORT } from './lan-host.js';
+import { uiDistDir as runtimeUiDistDir } from '../runtime-paths.js';
 
 /** 현장 화면을 보여 주는 HTTP 포트 */
 export const STATIC_HTTP_PORT = FIELD_HTTP_PORT;
@@ -39,8 +40,7 @@ const MIME: Record<string, string> = {
 };
 
 function uiDistDir(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, '..', '..', '..', 'ui', 'dist');
+  return runtimeUiDistDir();
 }
 
 function isConsoleTarget(value: string): value is UiConsoleTarget {
@@ -170,9 +170,10 @@ async function main(): Promise<void> {
   const iemWs = new IemWsServer(iem);
   await intercom.start();
   await ui.start();
-  await light.start();
+  // 현장 화면은 소리 장치 목록보다 먼저 엽니다. 장치 조회가 늦어도 화면은 열립니다.
   const http = await startHttp(dist, STATIC_HTTP_PORT);
   iemWs.attachHttp(http);
+  await light.start();
   if (saved) {
     void restoreStyle(runtime, saved).then(() => {
       console.log(`저장된 스타일 ${saved.styleId} 을 다시 적용했습니다.`);

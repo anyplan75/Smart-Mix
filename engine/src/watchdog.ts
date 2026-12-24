@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 현장 엔진을 지켜보다가, 예기치 않게 꺼지면 2초 안에 다시 켭니다.
- * 오류와 재시작 기록은 engine/logs/날짜.log 에 남깁니다.
+ * 오류와 재시작 기록은 엔진 기록 폴더의 날짜.log 에 남깁니다.
  * 비밀 값은 기록하지 않습니다.
  */
 
@@ -20,6 +20,8 @@ function engineRoot(): string {
 }
 
 function logDir(): string {
+  const custom = process.env.SMART_MIX_DATA?.trim();
+  if (custom) return path.join(custom, 'logs');
   return path.join(engineRoot(), 'logs');
 }
 

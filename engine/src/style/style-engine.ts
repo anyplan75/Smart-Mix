@@ -11,7 +11,7 @@
 
 import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dataDir } from '../runtime-paths.js';
 import type { ChannelState, ConsoleCapabilities, ConsoleState, EqBandState } from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter, ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import type { ChannelDetail, DetailValue } from '../core/channel-detail.js';
@@ -133,8 +133,7 @@ const ROLE_GROUPS: Record<string, readonly string[]> = {
  * macOS와 Windows에서 같은 방식입니다.
  */
 export function defaultStylesDir(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.join(here, '..', '..', 'data', 'styles');
+  return path.join(dataDir(), 'styles');
 }
 
 /** 오프라인에서도 쓸 수 있는 기본 스타일 4종 */

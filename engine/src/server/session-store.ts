@@ -9,8 +9,8 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { UiConsoleTarget } from './ui-runtime.js';
+import { dataDir } from '../runtime-paths.js';
 
 export interface SavedChannel {
   channelId: string;
@@ -27,8 +27,7 @@ export interface RuntimeSession {
 
 /** 저장 파일 위치. 빌드 결과 옆의 data 폴더입니다 */
 export function sessionFilePath(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.join(here, '..', '..', 'data', 'last-session.json');
+  return path.join(dataDir(), 'last-session.json');
 }
 
 export async function loadSession(): Promise<RuntimeSession | null> {

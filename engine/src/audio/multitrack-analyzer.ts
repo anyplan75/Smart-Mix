@@ -87,7 +87,8 @@ export function createAnalysisWorker(): Worker {
  * 실패해도 빈 목록을 돌려주고 예외를 밖으로 내지 않습니다.
  */
 export async function listAudioDevices(): Promise<AudioDeviceInfo[]> {
-  const native = listNativeInputDevices();
+  // 맥 앱 샌드박스에서는 네이티브 장치 조회가 멈출 수 있어, 앱 안 엔진은 시스템 목록을 먼저 봅니다.
+  const native = process.env.SMART_MIX_DATA ? null : listNativeInputDevices();
   if (native && native.length > 0) {
     const transports = process.platform === 'darwin' ? await readMacTransports() : new Map<string, string>();
     return native.map((item) => ({

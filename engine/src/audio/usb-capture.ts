@@ -8,10 +8,30 @@
  */
 
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
-import { Microphone, inputDevices, type MicrophoneInfo } from 'decibri';
+import type { Microphone, MicrophoneInfo } from 'decibri';
 
 const execFileAsync = promisify(execFile);
+const requireDecibri = createRequire(import.meta.url);
+
+type DecibriModule = {
+  Microphone: typeof Microphone;
+  inputDevices?: () => MicrophoneInfo[];
+};
+
+let decibriModule: DecibriModule | null | undefined;
+
+/** 이 맥에 맞는 소리 입력 부품이 없으면 엔진 전체를 끄지 않습니다 */
+function loadDecibri(): DecibriModule | null {
+  if (decibriModule !== undefined) return decibriModule;
+  try {
+    decibriModule = requireDecibri('decibri') as DecibriModule;
+  } catch {
+    decibriModule = null;
+  }
+  return decibriModule;
+}
 
 /** 실제 장치 수신 샘플링 주파수 */
 export const USB_CAPTURE_SAMPLE_RATE = 48000;
@@ -65,7 +85,11 @@ export class UsbCaptureSession {
   /** 장치를 열고 첫 샘플이 들어올 때까지 기다립니다 */
   async start(device: NativeInputDevice): Promise<void> {
     const channelMap = Array.from({ length: this.channelCount }, (_, index) => index);
-    const mic = await Microphone.open({
+    const loaded = loadDecibri();
+    if (!loaded) {
+      throw new Error('이 맥에서는 실제 소리 입력을 열 수 없습니다. 가상 오디오는 그대로 쓸 수 있습니다.');
+    }
+    const mic = await loaded.Microphone.open({
       sampleRate: this.sampleRate,
       channels: this.channelCount,
       channelMap,
@@ -155,7 +179,9 @@ export class UsbCaptureSession {
 /** 맥·윈도우에서 실제 입력 장치 목록을 읽습니다. 실패하면 null */
 export function listNativeInputDevices(): NativeInputDevice[] | null {
   try {
-    const devices = typeof inputDevices === 'function' ? inputDevices() : Microphone.devices();
+    const loaded = loadDecibri();
+    if (!loaded) return null;
+    const devices = typeof loaded.inputDevices === 'function' ? loaded.inputDevices() : loaded.Microphone.devices();
     return devices
       .filter((item) => item.maxInputChannels > 0)
       .map((item) => toNativeDevice(item));

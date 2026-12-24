@@ -59,6 +59,7 @@
 			buildPhases = (
 				21A9BB7BAD4247998B4EF1D2 /* Sources */,
 				410180447E080696CE1145FC /* Resources */,
+				A7C4E19B6D2F4081B3E55A01 /* Bundle field engine */,
 			);
 			buildRules = (
 			);
@@ -104,6 +105,28 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A7C4E19B6D2F4081B3E55A01 /* Bundle field engine */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle field engine";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\"\nNODE_BIN=\"\"\nfor candidate in /opt/homebrew/bin/node /usr/local/bin/node; do\n  if [ -x \"$candidate\" ]; then NODE_BIN=\"$candidate\"; break; fi\ndone\nif [ -z \"$NODE_BIN\" ]; then\n  echo \"Node.js가 없어 앱 안 엔진을 모을 수 없습니다.\" >&2\n  exit 1\nfi\n\"$NODE_BIN\" \"$SRCROOT/../scripts/bundle-mac-engine.mjs\" --app \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
 		410180447E080696CE1145FC /* Resources */ = {
@@ -164,7 +187,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = ZJYZ656BL8;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -178,8 +201,10 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				ARCHS = "arm64 x86_64";
 				MARKETING_VERSION = 0.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
+				ONLY_ACTIVE_ARCH = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -197,6 +222,7 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SmartMix/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -217,6 +243,7 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SmartMix/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -264,7 +291,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = ZJYZ656BL8;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
