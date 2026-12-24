@@ -122,6 +122,10 @@ export class Stage1Engine {
   private physicalHook: (() => void) | null = null;
   private readonly confirmTtlMs: number;
   private readonly lightSync: AudioLightSyncControl | null;
+  /** 콘솔에서 읽은 채널 미터. 페이더로 만들지 않습니다 */
+  private meterCache: Record<string, number> = {};
+  private meterTimer: ReturnType<typeof setInterval> | null = null;
+  private meterBusy = false;
 
   constructor(options: Stage1EngineOptions) {
     this.adapter = options.adapter;
@@ -250,6 +254,7 @@ export class Stage1Engine {
   }
 
   async start(): Promise<void> {
+    this.stopMeterPoll();
     await this.styles.ensureReady();
     await this.adapter.connect();
     this.adapter.onPhysicalChange((event) => {
@@ -265,9 +270,13 @@ export class Stage1Engine {
       capabilities: this.state.capabilities,
       adapter: this.adapter,
     });
+    await this.refreshConsoleMeters();
+    this.startMeterPoll();
   }
 
   async stop(): Promise<void> {
+    this.stopMeterPoll();
+    this.meterCache = {};
     try {
       await this.adapter.disconnect();
     } catch {
@@ -374,15 +383,42 @@ export class Stage1Engine {
     return state;
   }
 
-  /** 화면 부하를 줄이려고 미터 값만 따로 만듭니다 */
+  /** 마지막으로 콘솔에서 읽은 채널 미터입니다. 페이더 값으로 만들지 않습니다 */
   readMeters(): Record<string, number> {
-    const meters: Record<string, number> = {};
-    if (!this.state) return meters;
-    for (const channel of Object.values(this.state.channels)) {
-      const wobble = Math.sin(Date.now() / 180 + channel.faderDb) * 1.5;
-      meters[channel.channelId] = channel.mute ? -90 : channel.faderDb + wobble;
+    return { ...this.meterCache };
+  }
+
+  /** 연결기의 실제 미터 읽기로 캐시를 바꿉니다 */
+  async refreshConsoleMeters(): Promise<Record<string, number>> {
+    const reader = this.adapter as {
+      refreshMeters?: () => Promise<Record<string, number>>;
+      getCachedMeters?: () => Record<string, number>;
+    };
+    if (!reader.refreshMeters) return this.readMeters();
+    try {
+      this.meterCache = await reader.refreshMeters();
+    } catch {
+      if (reader.getCachedMeters) this.meterCache = reader.getCachedMeters();
     }
-    return meters;
+    return this.readMeters();
+  }
+
+  private startMeterPoll(): void {
+    this.stopMeterPoll();
+    this.meterTimer = setInterval(() => {
+      if (this.meterBusy) return;
+      this.meterBusy = true;
+      void this.refreshConsoleMeters().finally(() => {
+        this.meterBusy = false;
+      });
+    }, 40);
+  }
+
+  private stopMeterPoll(): void {
+    if (!this.meterTimer) return;
+    clearInterval(this.meterTimer);
+    this.meterTimer = null;
+    this.meterBusy = false;
   }
 
   async applyUiParam(

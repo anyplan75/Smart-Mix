@@ -70,6 +70,8 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
   private connected = false;
   /** OSC 질문과 쓰기를 한 줄로 세워 응답이 섞이지 않게 합니다 */
   private ioChain: Promise<void> = Promise.resolve();
+  /** 콘솔에서 읽은 채널 미터. 페이더 값이 아닙니다 */
+  private meterCache: Record<string, number> = {};
 
   constructor(options: OscAdapterOptions) {
     this.host = options.host ?? '127.0.0.1';
@@ -115,6 +117,39 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     }
     this.connected = false;
     this.state.connection = 'disconnected';
+    this.meterCache = {};
+  }
+
+  getCachedMeters(): Record<string, number> {
+    return { ...this.meterCache };
+  }
+
+  /** 콘솔 OSC `/meters`로 채널 미터를 읽습니다. 페이더 값을 쓰지 않습니다 */
+  async refreshMeters(): Promise<Record<string, number>> {
+    return this.enqueueIo(() => this.readMetersNow());
+  }
+
+  private async readMetersNow(): Promise<Record<string, number>> {
+    this.ensureConnected();
+    const count = this.state.capabilities.channelCount;
+    try {
+      const args = await this.query('/meters');
+      if (args.length >= count) {
+        this.meterCache = metersFromList(args.slice(0, count));
+        return this.getCachedMeters();
+      }
+    } catch {
+      // 한 번에 못 읽으면 채널마다 다시 묻습니다
+    }
+    const next: Record<string, number> = {};
+    for (let n = 1; n <= count; n += 1) {
+      const channelId = `ch${String(n).padStart(2, '0')}`;
+      const oscChannel = formatOscChannel(n);
+      const args = await this.query(`/ch/${oscChannel}/meter`);
+      next[channelId] = Number(args[0] ?? -90);
+    }
+    this.meterCache = next;
+    return this.getCachedMeters();
   }
 
   async getFullState(): Promise<ConsoleState> {
@@ -534,6 +569,14 @@ function parseOscChannelAddress(
     }
   }
   return null;
+}
+
+function metersFromList(values: unknown[]): Record<string, number> {
+  const meters: Record<string, number> = {};
+  values.forEach((value, index) => {
+    meters[`ch${String(index + 1).padStart(2, '0')}`] = Number(value);
+  });
+  return meters;
 }
 
 function unwrapOscArg(raw: unknown): unknown {

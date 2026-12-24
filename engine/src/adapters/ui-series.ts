@@ -62,6 +62,8 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
   private dumpReady: Promise<void> | null = null;
   /** 콘솔 질문을 한 줄로 세워, 동시에 같은 주소를 묻지 않게 합니다 */
   private ioChain: Promise<void> = Promise.resolve();
+  /** 콘솔에서 읽은 채널 미터. 페이더 값이 아닙니다 */
+  private meterCache: Record<string, number> = {};
 
   constructor(options: UiSeriesAdapterOptions = {}) {
     this.host = options.host ?? '127.0.0.1';
@@ -117,6 +119,48 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     }
     this.connected = false;
     this.state.connection = 'disconnected';
+    this.meterCache = {};
+  }
+
+  getCachedMeters(): Record<string, number> {
+    return { ...this.meterCache };
+  }
+
+  /** 콘솔 `GET^meters`로 채널 미터를 읽습니다. 페이더 값을 쓰지 않습니다 */
+  async refreshMeters(): Promise<Record<string, number>> {
+    return this.enqueueIo(() => this.readMetersNow());
+  }
+
+  private async readMetersNow(): Promise<Record<string, number>> {
+    this.ensureConnected();
+    const count = this.state.capabilities.channelCount;
+    try {
+      this.cache.delete('meters');
+      const pending = this.waitForPath('meters');
+      this.sendRaw('GET^meters');
+      const raw = await pending;
+      const values = raw.split(',').map((item) => Number(item.trim()));
+      if (values.length >= count && values.every((item) => Number.isFinite(item))) {
+        const next: Record<string, number> = {};
+        for (let n = 1; n <= count; n += 1) {
+          next[`ch${String(n).padStart(2, '0')}`] = values[n - 1] ?? -90;
+        }
+        this.meterCache = next;
+        return this.getCachedMeters();
+      }
+    } catch {
+      // 한 번에 못 읽으면 채널마다 다시 묻습니다
+    }
+    const next: Record<string, number> = {};
+    for (let n = 1; n <= count; n += 1) {
+      const path = `i.${n - 1}.meter`;
+      this.cache.delete(path);
+      const pending = this.waitForPath(path);
+      this.sendRaw(`GET^${path}`);
+      next[`ch${String(n).padStart(2, '0')}`] = Number(await pending);
+    }
+    this.meterCache = next;
+    return this.getCachedMeters();
   }
 
   async getFullState(): Promise<ConsoleState> {

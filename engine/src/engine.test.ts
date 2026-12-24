@@ -65,6 +65,7 @@ import {
   followEnvelope,
   listAudioDevices,
   openAudioStream,
+  combineStereoWithMeters,
 } from './audio/multitrack-analyzer.js';
 import { MOCK_AUDIO_DEVICE_ID, MockAudioDevice } from './simulator/mock-audio.js';
 import {
@@ -1362,6 +1363,81 @@ describe('조명 규칙과 전송', () => {
     assert.equal(resolveLightInputMode('UI12', 2), 'stereo-meters');
     assert.equal(resolveLightInputMode('M32', 32), 'multitrack');
     assert.equal(resolveLightInputMode('XR16', 8), 'multitrack');
+  });
+
+  it('XR16 미터는 페이더가 아니라 콘솔 OSC에서 읽는다', async () => {
+    const mock = new MockXr16({ port: 11072 });
+    const adapter = new Xr16Adapter({ port: 11072, timeoutMs: 2000 });
+    await mock.start();
+    try {
+      await adapter.connect();
+      await adapter.setChannelParam('ch01', 'faderDb', 0);
+      mock.setMeter('ch01', -18);
+      mock.setMeter('ch02', -42);
+      const meters = await adapter.refreshMeters();
+      assert.ok(Math.abs((meters.ch01 ?? 0) - -18) < 0.2, `ch01 미터 ${meters.ch01}`);
+      assert.ok(Math.abs((meters.ch02 ?? 0) - -42) < 0.2, `ch02 미터 ${meters.ch02}`);
+      const fader = Number(await adapter.readBackParam('ch01', 'faderDb'));
+      assert.ok(Math.abs(fader - 0) < 0.3);
+    } finally {
+      await adapter.disconnect();
+      await mock.stop();
+    }
+  });
+
+  it('Ui12 미터는 페이더가 아니라 콘솔에서 읽는다', async () => {
+    const mock = new MockUi24r({ port: 18092, kind: 'UI12' });
+    const adapter = new UiSeriesAdapter({ port: 18092, kind: 'UI12', timeoutMs: 2000 });
+    await mock.start();
+    try {
+      await adapter.connect();
+      await adapter.setChannelParam('ch01', 'faderDb', -6);
+      mock.setMeter('ch01', -21);
+      mock.setMeter('ch03', -48);
+      const meters = await adapter.refreshMeters();
+      assert.ok(Math.abs((meters.ch01 ?? 0) - -21) < 0.2, `ch01 미터 ${meters.ch01}`);
+      assert.ok(Math.abs((meters.ch03 ?? 0) - -48) < 0.2, `ch03 미터 ${meters.ch03}`);
+    } finally {
+      await adapter.disconnect();
+      await mock.stop();
+    }
+  });
+
+  it('엔진 미터는 페이더가 아니라 콘솔 미터를 따른다', async () => {
+    const mock = new MockXr16({ port: 11073 });
+    const adapter = new Xr16Adapter({ port: 11073, timeoutMs: 2000 });
+    const engine = new Stage1Engine({ adapter });
+    await mock.start();
+    try {
+      await engine.start();
+      mock.setMeter('ch01', -15);
+      await adapter.setChannelParam('ch01', 'faderDb', -3);
+      const meters = await engine.refreshConsoleMeters();
+      assert.ok(Math.abs((meters.ch01 ?? 0) - -15) < 0.2, `엔진 미터 ${meters.ch01}`);
+      assert.notEqual(meters.ch01, -3);
+    } finally {
+      await engine.stop();
+      await mock.stop();
+    }
+  });
+
+  it('메인 2채널과 콘솔 미터를 합치면 미터가 큰 채널이 더 크게 반응한다', () => {
+    const left = new Float32Array(ANALYSIS_FRAME_SIZE);
+    const right = new Float32Array(ANALYSIS_FRAME_SIZE);
+    for (let i = 0; i < left.length; i += 1) {
+      left[i] = 0.2;
+      right[i] = 0.2;
+    }
+    const channels = combineStereoWithMeters(
+      [left, right],
+      { ch01: -6, ch02: -54 },
+      ANALYSIS_SAMPLE_RATE,
+      new Map(),
+    );
+    const loud = channels.find((item) => item.channel === 1);
+    const quiet = channels.find((item) => item.channel === 2);
+    assert.ok(loud && quiet);
+    assert.ok(loud.envelope > quiet.envelope, `큰 미터 ${loud.envelope} / 작은 미터 ${quiet.envelope}`);
   });
 
   it('수동 조작이 오면 해당 신호를 보류하고, 시간이 지나면 다시 보낸다', async () => {

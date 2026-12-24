@@ -40,6 +40,10 @@ export interface BaseConsoleAdapter {
   readBackParam(ch: string, param: ChannelParam): Promise<ChannelParamValue>;
   /** 물리 페이더 조작처럼, 우리가 시키지 않은 변경을 받습니다 */
   onPhysicalChange(callback: PhysicalChangeCallback): void;
+  /** 콘솔이 보내 주는 채널 미터(dB). 없으면 빈 값을 돌려줍니다 */
+  refreshMeters?(): Promise<Record<string, number>>;
+  /** 마지막으로 읽은 채널 미터 */
+  getCachedMeters?(): Record<string, number>;
 }
 
 export class ReadBackMismatchError extends Error {

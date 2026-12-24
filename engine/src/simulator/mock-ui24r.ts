@@ -42,6 +42,8 @@ export class MockUi24r {
   private delayMs = 0;
   private failMode = false;
   private queue: Promise<void> = Promise.resolve();
+  /** 채널 입력 미터(dB). 페이더와 따로 둡니다 */
+  private meters = new Map<string, number>();
 
   constructor(options: MockUi24rOptions = {}) {
     this.host = options.host ?? '127.0.0.1';
@@ -49,6 +51,23 @@ export class MockUi24r {
     this.kind = options.kind ?? 'UI24R';
     this.state = createDefaultConsoleState(this.kind);
     this.state.connection = 'connected';
+    for (const channelId of Object.keys(this.state.channels)) {
+      this.meters.set(channelId, -90);
+    }
+  }
+
+  /** 시험용으로 채널 미터를 바꿉니다. 페이더는 그대로 둡니다 */
+  setMeter(channelId: string, meterDb: number): void {
+    this.requireChannel(channelId);
+    this.meters.set(channelId, meterDb);
+  }
+
+  getMeters(): Record<string, number> {
+    const meters: Record<string, number> = {};
+    for (const channelId of Object.keys(this.state.channels)) {
+      meters[channelId] = this.meters.get(channelId) ?? -90;
+    }
+    return meters;
   }
 
   async start(): Promise<void> {
@@ -147,6 +166,17 @@ export class MockUi24r {
   }
 
   private readPath(path: string): string | undefined {
+    if (path === 'meters') {
+      return Object.keys(this.state.channels)
+        .sort()
+        .map((channelId) => String(this.meters.get(channelId) ?? -90))
+        .join(',');
+    }
+    const meterPath = /^i\.(\d+)\.meter$/.exec(path);
+    if (meterPath && meterPath[1] !== undefined) {
+      const channelId = `ch${String(Number.parseInt(meterPath[1], 10) + 1).padStart(2, '0')}`;
+      return String(this.meters.get(channelId) ?? -90);
+    }
     if (this.extras.has(path)) return this.extras.get(path);
     if (path.startsWith('afs.') || path.startsWith('m.afs.')) {
       if (path.endsWith('.on')) return '0';

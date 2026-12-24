@@ -77,4 +77,13 @@ export class MockXr16 {
   getMasterNotch(slot: number) {
     return this.mixer.getMasterNotch(slot);
   }
+
+  /** 시험용 채널 미터. 페이더와 따로 움직입니다 */
+  setMeter(channelId: string, meterDb: number): void {
+    this.mixer.setMeter(channelId, meterDb);
+  }
+
+  getMeters(): Record<string, number> {
+    return this.mixer.getMeters();
+  }
 }

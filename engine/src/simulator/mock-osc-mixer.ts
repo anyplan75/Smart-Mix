@@ -62,6 +62,8 @@ export class MockOscMixer {
   private queue: Promise<void> = Promise.resolve();
   private rtaBins: MockRtaBin[] = makeFlatRta();
   private masterNotches: MockNotchBand[] = makeEmptyNotches();
+  /** 채널 입력 미터(dB). 페이더와 따로 둡니다 */
+  private meters = new Map<string, number>();
   xremoteCount = 0;
 
   constructor(options: MockOscOptions) {
@@ -70,6 +72,23 @@ export class MockOscMixer {
     this.kind = options.kind;
     this.state = createDefaultConsoleState(options.kind);
     this.state.connection = 'connected';
+    for (const channelId of Object.keys(this.state.channels)) {
+      this.meters.set(channelId, -90);
+    }
+  }
+
+  /** 시험용으로 채널 미터를 바꿉니다. 페이더는 그대로 둡니다 */
+  setMeter(channelId: string, meterDb: number): void {
+    this.requireChannel(channelId);
+    this.meters.set(channelId, meterDb);
+  }
+
+  getMeters(): Record<string, number> {
+    const meters: Record<string, number> = {};
+    for (const channelId of Object.keys(this.state.channels)) {
+      meters[channelId] = this.meters.get(channelId) ?? -90;
+    }
+    return meters;
   }
 
   async start(): Promise<void> {
@@ -172,6 +191,10 @@ export class MockOscMixer {
       this.rememberClient(rinfo);
       return;
     }
+    if (address === '/meters' && args.length === 0) {
+      await this.replyMany(rinfo, '/meters', this.meterList());
+      return;
+    }
     if (args.length === 0) {
       const value = this.readAddress(address);
       if (value === undefined) return;
@@ -196,6 +219,10 @@ export class MockOscMixer {
   private readAddress(address: string): unknown {
     if (address === '/main/st/mix/on') {
       return this.state.master.mute ? 0 : 1;
+    }
+    const meter = /^\/ch\/(\d+)\/meter$/.exec(address);
+    if (meter && meter[1]) {
+      return this.meters.get(`ch${meter[1]}`) ?? -90;
     }
     const rta = this.readRtaAddress(address);
     if (rta !== undefined) return rta;
@@ -334,6 +361,12 @@ export class MockOscMixer {
     return Number(raw);
   }
 
+  private meterList(): number[] {
+    return Object.keys(this.state.channels)
+      .sort()
+      .map((channelId) => this.meters.get(channelId) ?? -90);
+  }
+
   private async reply(
     rinfo: { address: string; port: number },
     address: string,
@@ -341,6 +374,15 @@ export class MockOscMixer {
   ): Promise<void> {
     if (!this.server) return;
     await this.server.send([address, value], rinfo.port, rinfo.address);
+  }
+
+  private async replyMany(
+    rinfo: { address: string; port: number },
+    address: string,
+    values: number[],
+  ): Promise<void> {
+    if (!this.server) return;
+    await this.server.send([address, ...values], rinfo.port, rinfo.address);
   }
 
   private async broadcast(address: string, value: unknown): Promise<void> {
