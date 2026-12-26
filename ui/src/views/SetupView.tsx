@@ -7,8 +7,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { LIVE_ROLE_OPTIONS, type ChannelState } from '@console-ai-hub/shared';
-import { connectionLabel } from '../protocol.js';
+import { IEM_GUIDE_PATH, LIVE_ROLE_OPTIONS, type ChannelState } from '@console-ai-hub/shared';
+import { connectionLabel, copyText } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { IemSetupPanel } from './IemSetupPanel.js';
 
@@ -274,12 +274,7 @@ function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string })
 
   const copy = async (label: string, value: string) => {
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(label);
-    } catch {
-      setCopied('복사하지 못했습니다');
-    }
+    setCopied((await copyText(value)) ? label : '복사하지 못했습니다');
   };
 
   return (
@@ -308,6 +303,13 @@ function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string })
             onCopy={() => void copy('인터컴 주소', wsUrl)}
           />
           {copied ? <p className="text-sm text-cyan-300">{copied}를 복사했습니다.</p> : null}
+          <a
+            href={IEM_GUIDE_PATH}
+            data-testid="ipad-open-iem-guide"
+            className="flex min-h-11 w-fit items-center rounded-md bg-[#0F1115] px-3 text-sm text-cyan-300"
+          >
+            개인 인이어(P2) QR 안내 페이지 열기
+          </a>
         </div>
       </div>
     </section>

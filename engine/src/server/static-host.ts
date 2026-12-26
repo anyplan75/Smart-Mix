@@ -87,7 +87,8 @@ async function sendFile(res: ServerResponse, filePath: string): Promise<void> {
   res.end(body);
 }
 
-function startHttp(root: string, port: number): Promise<ReturnType<typeof createServer>> {
+/** 없는 주소(/iem-guide, /iem/aux1 등)는 index.html을 돌려 화면이 주소를 보고 페이지를 고릅니다 */
+export function startHttp(root: string, port: number, host = '0.0.0.0'): Promise<ReturnType<typeof createServer>> {
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
@@ -114,7 +115,7 @@ function startHttp(root: string, port: number): Promise<ReturnType<typeof create
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '0.0.0.0', () => resolve(server));
+    server.listen(port, host, () => resolve(server));
   });
 }
 

@@ -11,6 +11,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  buildIemUrl,
   busIndexFromId,
   type ConsoleState,
   type IemBusConfig,
@@ -120,7 +121,7 @@ export class IemHub {
       maxLevelDb: bus.maxLevelDb,
       ownChannelId: bus.ownChannelId,
       masterDb: bus.masterDb,
-      url: `http://${lanHost}:${FIELD_HTTP_PORT}/iem/${bus.busId}?t=${bus.accessToken}`,
+      url: buildIemUrl(lanHost, FIELD_HTTP_PORT, bus.busId, bus.accessToken),
       connectedCount: this.countBus(bus.busId),
     }));
   }

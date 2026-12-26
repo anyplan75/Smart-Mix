@@ -73,5 +73,12 @@ export type {
 
 export { clampUnit } from './types/light-proto.js';
 
-export type { IemBusConfig } from './types/iem-model.js';
-export { busIndexFromId, busIdFromIndex } from './types/iem-model.js';
+export type { IemBusConfig, IemGuideBusInput, IemGuideCard } from './types/iem-model.js';
+export {
+  busIndexFromId,
+  busIdFromIndex,
+  buildIemGuideCards,
+  buildIemUrl,
+  IEM_GUIDE_PATH,
+  isFieldLanHost,
+} from './types/iem-model.js';

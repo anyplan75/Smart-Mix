@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import type { ChannelState } from '@console-ai-hub/shared';
+import { IEM_GUIDE_PATH, type ChannelState } from '@console-ai-hub/shared';
 import type { UiIemBus } from '../protocol.js';
 
 interface IemSetupPanelProps {
@@ -28,7 +28,14 @@ export function IemSetupPanel({ buses, connectedCount, channels, performer, send
           <h2 className="text-lg font-semibold text-cyan-300">개인 인이어(P2) QR 관리</h2>
           <p className="mt-1 text-sm text-slate-400">콘솔 버스마다 주소와 비밀번호를 나눠 줍니다.</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <a
+            href={IEM_GUIDE_PATH}
+            data-testid="iem-open-guide"
+            className="flex min-h-11 items-center rounded-md bg-cyan-400 px-3 text-sm font-semibold text-black"
+          >
+            QR 안내 페이지 열기
+          </a>
           <p data-testid="iem-connected-count" className="text-sm text-slate-200">
             접속 중인 연주자 {connectedCount}명
           </p>

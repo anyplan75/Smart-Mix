@@ -76,6 +76,15 @@ input[type='range'],
   animation: manual-pulse 1s ease-in-out infinite;
 }
 
+@media print {
+  html,
+  body,
+  #root {
+    background: #fff;
+    color: #000;
+  }
+}
+
 @keyframes manual-pulse {
   0%,
   100% {

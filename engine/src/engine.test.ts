@@ -82,6 +82,13 @@ import {
 import { LightSyncLoop } from './audio/light-sync-loop.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
+import type { ConsoleKind } from '@console-ai-hub/shared';
+import { buildIemGuideCards, buildIemUrl, isFieldLanHost } from '@console-ai-hub/shared';
+import { pickLanHost } from './server/lan-host.js';
+import { IemHub } from './server/iem-ws.js';
+import { UiRuntime } from './server/ui-runtime.js';
+import { startHttp } from './server/static-host.js';
+import { mkdir, writeFile } from 'node:fs/promises';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -1566,3 +1573,115 @@ describe('지연', () => {
   });
 });
 
+
+/** 콘솔 종류만 바꿔 끼우는 가짜 엔진. 인이어 버스 목록이 콘솔 기준으로 바뀌는지 볼 때 씁니다 */
+function fakeIemEngine(kind: ConsoleKind) {
+  let state = createDefaultConsoleState(kind);
+  return {
+    engine: {
+      getUiState: async () => state,
+      readIemBusMaster: async () => null,
+    } as unknown as Stage1Engine,
+    switchTo(next: ConsoleKind) {
+      state = createDefaultConsoleState(next);
+    },
+  };
+}
+
+describe('개인 인이어 안내 페이지', () => {
+  let tempDir = '';
+  let previousStore: string | undefined;
+
+  before(async () => {
+    tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-guide-'));
+    previousStore = process.env.SMART_MIX_IEM_STORE;
+    process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
+  });
+
+  after(async () => {
+    if (previousStore === undefined) delete process.env.SMART_MIX_IEM_STORE;
+    else process.env.SMART_MIX_IEM_STORE = previousStore;
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('연주자 주소는 엔진 내부망 IP·8080·버스·접속 열쇠로 만든다', () => {
+    assert.equal(buildIemUrl('192.168.0.20', 8080, 'aux3', 'abc123'), 'http://192.168.0.20:8080/iem/aux3?t=abc123');
+  });
+
+  it('100.x(테일스케일)·루프백은 현장 주소로 쓰지 않는다', () => {
+    assert.equal(isFieldLanHost('192.168.1.5'), true);
+    assert.equal(isFieldLanHost('10.0.0.7'), true);
+    assert.equal(isFieldLanHost('172.20.1.1'), true);
+    assert.equal(isFieldLanHost('172.32.1.1'), false);
+    assert.equal(isFieldLanHost('100.101.2.3'), false);
+    assert.equal(isFieldLanHost('127.0.0.1'), false);
+    const v4 = (address: string) => ({
+      address,
+      netmask: '255.255.255.0',
+      family: 'IPv4' as const,
+      mac: '00:00:00:00:00:00',
+      internal: false,
+      cidr: null,
+    });
+    assert.equal(pickLanHost({ utun3: [v4('100.88.1.2')], en1: [v4('10.0.0.9')], en0: [v4('192.168.0.20')] }), '192.168.0.20');
+    assert.equal(pickLanHost({ utun3: [v4('100.88.1.2')], en1: [v4('10.0.0.9')] }), '10.0.0.9');
+    assert.equal(pickLanHost({ utun3: [v4('100.88.1.2')] }), '127.0.0.1');
+  });
+
+  it('콘솔 모델이 바뀌면 안내 카드가 그 콘솔 버스 수로 바뀌고 주소는 유지된다', async () => {
+    const fake = fakeIemEngine('XR16');
+    const hub = new IemHub(fake.engine);
+    await hub.start();
+    const counts: Record<string, number> = {};
+    let aux1Url = '';
+    for (const kind of ['XR16', 'X32', 'UI24R', 'UI12', 'M32'] as ConsoleKind[]) {
+      fake.switchTo(kind);
+      const buses = await hub.adminBuses();
+      const state = await fake.engine.getUiState();
+      const cards = buildIemGuideCards(buses, state.channels);
+      counts[kind] = cards.length;
+      assert.deepEqual(
+        cards.map((card) => card.busId),
+        Array.from({ length: cards.length }, (_, i) => `aux${i + 1}`),
+      );
+      for (const card of cards) {
+        assert.match(card.url, new RegExp(`^http://[^/]+:8080/iem/${card.busId}\\?t=[0-9a-f]+$`));
+        assert.doesNotMatch(card.url, /\/\/100\./);
+      }
+      assert.equal(cards[0]?.performerName, state.channels.ch01?.name);
+      if (!aux1Url) aux1Url = cards[0]?.url ?? '';
+      assert.equal(cards[0]?.url, aux1Url);
+    }
+    assert.deepEqual(counts, { XR16: 6, X32: 16, UI24R: 10, UI12: 4, M32: 16 });
+  });
+
+  it('화면에서 가상 XR16 → 가상 Ui24R로 바꾸면 인이어 버스가 6개에서 10개가 된다', async () => {
+    const engine = new Stage1Engine({ adapter: new Xr16Adapter({ timeoutMs: 2500 }) });
+    const runtime = new UiRuntime(engine);
+    await runtime.startDefault();
+    const hub = new IemHub(runtime.engine);
+    try {
+      await hub.start();
+      assert.equal((await hub.adminBuses()).length, 6);
+      await runtime.connectConsole('MOCK_UI24R', '127.0.0.1');
+      hub.setEngine(runtime.engine);
+      assert.equal((await hub.adminBuses()).length, 10);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('현장 HTTP는 /iem-guide 주소에 화면 파일을 돌려준다', async () => {
+    const dist = path.join(tempDir, 'dist');
+    await mkdir(dist, { recursive: true });
+    await writeFile(path.join(dist, 'index.html'), '<div id="root">guide</div>');
+    const server = await startHttp(dist, 18089, '127.0.0.1');
+    try {
+      const res = await fetch('http://127.0.0.1:18089/iem-guide');
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /guide/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

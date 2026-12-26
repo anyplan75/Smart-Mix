@@ -97,6 +97,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.load(URLRequest(url: fieldURL))
     }
 
+    // 앱 안 웹 화면은 인쇄가 안 되므로, 인이어 안내 페이지는 기본 브라우저로 엽니다.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url, url.path == Self.iemGuidePath {
+            decisionHandler(.cancel)
+            NSWorkspace.shared.open(url)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    private static let iemGuidePath = "/iem-guide"
+
+    @objc private func openIemGuide(_ sender: Any?) {
+        guard let url = URL(string: Self.iemGuidePath, relativeTo: fieldURL)?.absoluteURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openFieldScreen(_ sender: Any?) {
+        webView?.load(URLRequest(url: fieldURL))
+    }
+
     private func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
@@ -104,6 +129,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Smart Mix 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+
+        let viewItem = NSMenuItem()
+        main.addItem(viewItem)
+        let viewMenu = NSMenu(title: "보기")
+        let field = viewMenu.addItem(withTitle: "현장 화면", action: #selector(openFieldScreen(_:)), keyEquivalent: "1")
+        field.target = self
+        let guide = viewMenu.addItem(
+            withTitle: "개인 인이어(P2) QR 안내 페이지 열기",
+            action: #selector(openIemGuide(_:)),
+            keyEquivalent: "i"
+        )
+        guide.keyEquivalentModifierMask = [.command, .shift]
+        guide.target = self
+        viewItem.submenu = viewMenu
         NSApp.mainMenu = main
     }
 

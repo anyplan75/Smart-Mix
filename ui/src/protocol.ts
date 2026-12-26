@@ -170,6 +170,42 @@ export function engineSocketUrl(): string {
   return `ws://${host}:${UI_WS_PORT}`;
 }
 
+/** 상단 상태바와 인이어 안내 페이지에 쓰는 콘솔 이름 */
+export function consoleKindLabel(connectionTarget: string, state: ConsoleState | null): string {
+  if (!state) return '콘솔 대기';
+  if (connectionTarget === 'MOCK_XR16') return '가상 XR16';
+  if (connectionTarget === 'MOCK_UI24R') return '가상 Ui24R';
+  return state.kind;
+}
+
+/** 내부망 http 주소에서는 navigator.clipboard가 없을 수 있어 예전 방식으로 한 번 더 시도합니다 */
+export async function copyText(value: string): Promise<boolean> {
+  if (!value) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // 아래 예전 방식으로 넘어갑니다
+  }
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(area);
+  return ok;
+}
+
 export function connectionLabel(connection: ConsoleState['connection'] | undefined): string {
   if (connection === 'connected') return '연결됨';
   if (connection === 'connecting') return '연결 중';

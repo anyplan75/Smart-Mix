@@ -6,16 +6,22 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { IEM_GUIDE_PATH } from '@console-ai-hub/shared';
+import { consoleKindLabel } from './protocol.js';
 import { StatusBar, type ScreenTab } from './StatusBar.js';
 import { useEngineSocket } from './useEngineSocket.js';
 import { DetailView } from './views/DetailView.js';
 import { LiveView } from './views/LiveView.js';
 import { SetupView } from './views/SetupView.js';
+import { IemGuideView } from './views/IemGuideView.js';
 import { IemMixerView } from './views/IemMixerView.js';
 
 export function App() {
   if (window.location.pathname.startsWith('/iem/')) {
     return <IemMixerView />;
+  }
+  if (window.location.pathname.replace(/\/+$/, '') === IEM_GUIDE_PATH) {
+    return <IemGuideView />;
   }
   return <DirectorApp />;
 }
@@ -25,12 +31,10 @@ function DirectorApp() {
   const [tab, setTab] = useState<ScreenTab>('simple');
   const [undoAlive, setUndoAlive] = useState(false);
 
-  const kindLabel = useMemo(() => {
-    if (!view.consoleState) return '콘솔 대기';
-    if (view.connectionTarget === 'MOCK_XR16') return '가상 XR16';
-    if (view.connectionTarget === 'MOCK_UI24R') return '가상 Ui24R';
-    return view.consoleState.kind;
-  }, [view.consoleState, view.connectionTarget]);
+  const kindLabel = useMemo(
+    () => consoleKindLabel(view.connectionTarget, view.consoleState),
+    [view.consoleState, view.connectionTarget],
+  );
 
   // 되돌리기는 직전 스냅샷이 생긴 뒤 1초 동안만 켭니다
   useEffect(() => {
