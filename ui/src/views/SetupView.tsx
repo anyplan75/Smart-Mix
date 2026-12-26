@@ -11,6 +11,7 @@ import { IEM_GUIDE_PATH, LIVE_ROLE_OPTIONS, type ChannelState } from '@console-a
 import { connectionLabel, copyText } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { IemSetupPanel } from './IemSetupPanel.js';
+import { IemPeoplePanel } from './IemPeoplePanel.js';
 
 const TARGETS = [
   { id: 'M32', name: 'M32' },
@@ -41,7 +42,7 @@ export function SetupView({ view, send }: SetupViewProps) {
   const [host, setHost] = useState(view.connectionHost || '127.0.0.1');
   const [rows, setRows] = useState<SetupRow[]>([]);
   const performer = view.permissionMode === 'performer';
-  const [setupTab, setSetupTab] = useState<'main' | 'iem'>('main');
+  const [setupTab, setSetupTab] = useState<'main' | 'iem' | 'iemPeople'>('main');
 
   const channels = useMemo(() => listChannels(view.consoleState?.channels), [view.consoleState]);
 
@@ -84,7 +85,27 @@ export function SetupView({ view, send }: SetupViewProps) {
         >
           개인 인이어(P2) QR 관리
         </button>
+        <button
+          type="button"
+          data-testid="setup-tab-iem-people"
+          onClick={() => setSetupTab('iemPeople')}
+          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'iemPeople' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
+        >
+          인이어 사용자·팀
+        </button>
       </div>
+      {setupTab === 'iemPeople' ? (
+        <IemPeoplePanel
+          users={view.iemUsers}
+          devices={view.iemDevices}
+          teams={view.iemTeams}
+          cue={view.iemCue}
+          buses={view.iemBuses}
+          performer={performer}
+          lastSummary={view.lastSummary}
+          send={send}
+        />
+      ) : null}
       {setupTab === 'iem' ? (
         <IemSetupPanel
           buses={view.iemBuses}

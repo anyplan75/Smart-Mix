@@ -20,6 +20,10 @@ import {
   type UiFeedbackFilter,
   type UiLightSyncState,
   type UiIemBus,
+  type UiIemCue,
+  type UiIemDevice,
+  type UiIemTeams,
+  type UiIemUser,
 } from './protocol.js';
 
 export interface EngineViewState {
@@ -48,6 +52,10 @@ export interface EngineViewState {
   lightSync: UiLightSyncState;
   iemBuses: UiIemBus[];
   iemConnectedCount: number;
+  iemUsers: UiIemUser[];
+  iemDevices: UiIemDevice[];
+  iemTeams: UiIemTeams;
+  iemCue: UiIemCue | null;
 }
 
 const emptyState: EngineViewState = {
@@ -88,6 +96,10 @@ const emptyState: EngineViewState = {
   },
   iemBuses: [],
   iemConnectedCount: 0,
+  iemUsers: [],
+  iemDevices: [],
+  iemTeams: { teams: [], manualTeamIds: null, autoApply: true, fadeSec: 3, adminPinSet: false },
+  iemCue: null,
 };
 
 export function useEngineSocket(): {
@@ -154,6 +166,10 @@ export function useEngineSocket(): {
             lightSync: stateMsg.lightSync ?? prev.lightSync,
             iemBuses: stateMsg.iemBuses ?? prev.iemBuses,
             iemConnectedCount: stateMsg.iemConnectedCount ?? prev.iemConnectedCount,
+            iemUsers: stateMsg.iemUsers ?? prev.iemUsers,
+            iemDevices: stateMsg.iemDevices ?? prev.iemDevices,
+            iemTeams: stateMsg.iemTeams ?? prev.iemTeams,
+            iemCue: stateMsg.iemCue !== undefined ? stateMsg.iemCue : prev.iemCue,
           }));
           return;
         }
