@@ -118,17 +118,7 @@ import { HiqnetIemRoute } from './server/iem-control.js';
 import { UiRuntime } from './server/ui-runtime.js';
 import { startHttp } from './server/static-host.js';
 import { mkdir, writeFile } from 'node:fs/promises';
-import {
-  decideIemAccess,
-  isSlotActive,
-  normalizeIemTeamConfig,
-  planIemPresetApply,
-  queueIemPendingSync,
-  type IemPersonalPreset,
-  type IemTeamConfig,
-} from '@console-ai-hub/shared';
-import { isRandomizedMac, parseArpMac } from './server/iem-devices.js';
-import { hashPassword, verifyPassword } from './server/iem-users.js';
+import { planIemPresetApply, type IemPersonalPreset } from '@console-ai-hub/shared';
 
 describe('안전장치', () => {
   it('잠긴 채널은 자동 명령에서 빠진다', () => {
@@ -2048,123 +2038,13 @@ describe('HiQnet · Si Performer', () => {
 });
 
 
-/** 시험용 인이어 현장: 가상 Si Performer + 시계를 손으로 움직이는 IemHub */
-async function startIemField(port: number, httpPort: number, startAt: Date) {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-people-'));
-  const keys = ['SMART_MIX_IEM_STORE', 'SMART_MIX_IEM_DEVICES_STORE', 'SMART_MIX_IEM_TEAMS_STORE', 'SMART_MIX_IEM_USERS_STORE'];
-  const previous = keys.map((key) => process.env[key]);
-  process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
-  process.env.SMART_MIX_IEM_DEVICES_STORE = path.join(tempDir, 'iem-devices.json');
-  process.env.SMART_MIX_IEM_TEAMS_STORE = path.join(tempDir, 'iem-teams.json');
-  process.env.SMART_MIX_IEM_USERS_STORE = path.join(tempDir, 'iem-users.json');
-  const mock = new MockSiPerformer({ port });
-  await mock.start();
-  const fake = fakeIemEngine('XR16');
-  let now = startAt;
-  const hub = new IemHub(fake.engine, { clock: () => now, tickMs: 0 });
-  const http = createServer((_req, res) => res.end('iem'));
-  const iemWs = new IemWsServer(hub);
-  iemWs.attachHttp(http);
-  await new Promise<void>((resolve) => http.listen(httpPort, '127.0.0.1', () => resolve()));
-  await hub.start();
-  for (const index of [0, 1]) {
-    await hub.saveAdminBus({
-      busId: `aux${index + 1}`,
-      enabled: true,
-      pinCode: '2468',
-      maxLevelDb: 0,
-      control: { mixName: `MIX ${index + 1}`, route: 'hiqnet', hiqnet: { ...defaultSiPerformerRoute(index, '127.0.0.1'), port } },
-    });
-  }
-  const tokens = Object.fromEntries((await hub.adminBuses()).map((bus) => [bus.busId, bus.accessToken]));
-  const sockets: Array<{ close(): void }> = [];
-  const open = async (busId: string, deviceId: string) => {
-    const client = await openIemSocket(httpPort);
-    sockets.push(client);
-    client.send({ type: 'IEM_HELLO', busId, accessToken: tokens[busId] ?? '', deviceId });
-    return client;
-  };
-  const login = async (busId: string, deviceId: string, loginId: string, password: string, remember = false) => {
-    const client = await open(busId, deviceId);
-    const need = await client.waitFor('IEM_NEED_PIN');
-    assert.equal(need.loginMode, 'user');
-    client.send({ type: 'IEM_USER_LOGIN', loginId, password, remember });
-    return client;
-  };
-  return {
-    hub,
-    mock,
-    tempDir,
-    open,
-    login,
-    setNow(next: Date) {
-      now = next;
-    },
-    async stop() {
-      for (const socket of sockets) socket.close();
-      await iemWs.stop();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-      await hub.stop();
-      await mock.stop();
-      keys.forEach((key, index) => {
-        const value = previous[index];
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      });
-      await rm(tempDir, { recursive: true, force: true });
-    },
-  };
-}
-
-const DEVICE_A = 'a'.repeat(32);
-const DEVICE_B = 'b'.repeat(32);
-const DEVICE_C = 'c'.repeat(32);
-/** 2026-12-27(일) 엔진 맥 현지 시각 */
-const sunday = (h: number, m = 0, s = 0) => new Date(2026, 11, 27, h, m, s);
-
-describe('개인 인이어 사용자·팀·자동 적용', () => {
-  it('팀 규칙: 구성원·비구성원·중복 구성원·자정 넘는 시간대·수동 팀·팀 없음', () => {
-    const config: IemTeamConfig = normalizeIemTeamConfig({
-      teams: [
-        { teamId: 'reh', name: '리허설', memberUserIds: ['ua', 'ub'], allowedBusIds: [], slots: [{ slotId: 's1', label: '', days: [0], start: '10:00', end: '12:00' }] },
-        { teamId: 'svc', name: '예배', memberUserIds: ['ub', 'uc'], allowedBusIds: ['aux1'], slots: [{ slotId: 's2', label: '', days: [0], start: '12:00', end: '13:00' }] },
-        { teamId: 'night', name: '철야', memberUserIds: ['ua'], allowedBusIds: [], slots: [{ slotId: 's3', label: '', days: [6], start: '23:00', end: '01:00' }] },
-      ],
-      adminPin: '9999',
-    });
-    const at11 = sunday(11);
-    assert.equal(decideIemAccess(config, { userId: 'ua', busId: 'aux2', tempAllowUntil: null }, at11).allowed, true);
-    assert.equal(decideIemAccess(config, { userId: 'ub', busId: 'aux2', tempAllowUntil: null }, at11).allowed, true);
-    const outsider = decideIemAccess(config, { userId: 'uc', busId: 'aux1', tempAllowUntil: null }, at11);
-    assert.equal(outsider.allowed, false);
-    assert.equal(outsider.reason, '지금은 접속할 수 없습니다(현재 팀: 리허설)');
-    const nobody = decideIemAccess(config, { userId: 'zz', busId: 'aux1', tempAllowUntil: null }, at11);
-    assert.match(nobody.reason, /어느 팀에도 들어 있지 않은 사용자/);
-    assert.match(decideIemAccess(config, { userId: null, busId: 'aux1', tempAllowUntil: null }, at11).reason, /개인 로그인/);
-    const at1230 = sunday(12, 30);
-    assert.equal(decideIemAccess(config, { userId: 'ub', busId: 'aux1', tempAllowUntil: null }, at1230).allowed, true);
-    assert.match(decideIemAccess(config, { userId: 'ub', busId: 'aux2', tempAllowUntil: null }, at1230).reason, /이 믹스를 쓸 수 없습니다/);
-    assert.equal(decideIemAccess(config, { userId: 'ua', busId: 'aux1', tempAllowUntil: null }, at1230).allowed, false);
-    const temp = decideIemAccess(config, { userId: 'ua', busId: 'aux1', tempAllowUntil: sunday(13).toISOString() }, at1230);
-    assert.equal(temp.mode, 'temp');
-    const slot = config.teams[2]?.slots[0];
-    assert.ok(slot);
-    assert.equal(isSlotActive(slot, new Date(2026, 11, 26, 23, 30)), true);
-    assert.equal(isSlotActive(slot, new Date(2026, 11, 27, 0, 30)), true);
-    assert.equal(isSlotActive(slot, new Date(2026, 11, 27, 1, 30)), false);
-    const manual = { ...config, manualTeamIds: ['svc'] };
-    assert.equal(decideIemAccess(manual, { userId: 'ua', busId: 'aux1', tempAllowUntil: null }, at11).allowed, false);
-    assert.equal(decideIemAccess(manual, { userId: 'uc', busId: 'aux1', tempAllowUntil: null }, at11).allowed, true);
-    const open = decideIemAccess(normalizeIemTeamConfig({}), { userId: null, busId: 'aux1', tempAllowUntil: null }, at11);
-    assert.equal(open.mode, 'open');
-  });
-
+describe('개인 인이어 QR + 버스 비밀번호', () => {
   it('폰 「내 설정으로」 계획은 0 dB로 낮추고 없는 채널·못 하는 조작은 건너뛴다', () => {
     const preset: IemPersonalPreset = {
       name: '보컬',
       consoleKey: 'XR16',
       busId: 'aux1',
-      savedAt: sunday(10).toISOString(),
+      savedAt: new Date(2026, 11, 27, 10).toISOString(),
       masterDb: 4,
       sends: [
         { channelId: 'ch01', levelDb: 6, muted: false },
@@ -2181,173 +2061,58 @@ describe('개인 인이어 사용자·팀·자동 적용', () => {
     assert.deepEqual(plan.skippedMissing, ['ch99']);
     assert.deepEqual(plan.skippedUnsupported.sort(), ['내 마스터', '채널 켜기·끄기'].sort());
     assert.equal(plan.clampedCount, 1);
-    const older = { ...preset, savedAt: sunday(9).toISOString() };
-    const queued = queueIemPendingSync(queueIemPendingSync([], preset), older);
-    assert.equal(queued.length, 1);
-    assert.equal(queued[0]?.savedAt, preset.savedAt);
   });
 
-  it('ARP 결과에서 MAC을 읽고 비공개(무작위) 주소를 알아본다', () => {
-    assert.equal(parseArpMac('? (192.168.0.31) at 3a:1b:c:d:e:f on en0 ifscope [ethernet]'), '3a:1b:0c:0d:0e:0f');
-    assert.equal(parseArpMac('? (192.168.0.31) at (incomplete) on en0 ifscope [ethernet]'), null);
-    assert.equal(isRandomizedMac('3a:1b:0c:0d:0e:0f'), true);
-    assert.equal(isRandomizedMac('a4:83:e7:00:00:01'), false);
-  });
-
-  it('개인 로그인: 비밀번호는 해시로만 저장, 틀린 비밀번호 거절, 로그인 유지·로그아웃·관리자 재설정', async () => {
-    const stored = await hashPassword('pass1234');
-    assert.doesNotMatch(stored, /pass1234/);
-    assert.equal(await verifyPassword('pass1234', stored), true);
-    assert.equal(await verifyPassword('pass1235', stored), false);
-
-    const field = await startIemField(13817, 18094, sunday(11));
+  it('빌드 9에 남은 사용자·팀 파일은 무시하고 QR은 4자리 비밀번호로 열리며, 「내 설정으로」는 버스 기준으로 적용된다', async () => {
+    const port = 13817;
+    const httpPort = 18094;
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-pin-'));
+    const keys = ['SMART_MIX_DATA', 'SMART_MIX_IEM_STORE'];
+    const previous = keys.map((key) => process.env[key]);
+    process.env.SMART_MIX_DATA = tempDir;
+    process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
+    const legacyUsers = JSON.stringify({ users: [{ userId: 'u1', loginId: 'alice', displayName: '앨리스', passwordHash: 'scrypt$x$y', presets: [] }] });
+    const legacyTeams = JSON.stringify({ teams: [{ teamId: 't1', name: '리허설', memberUserIds: ['u1'], allowedBusIds: [], slots: [] }], manualTeamIds: ['t1'] });
+    await writeFile(path.join(tempDir, 'iem-users.json'), legacyUsers);
+    await writeFile(path.join(tempDir, 'iem-teams.json'), legacyTeams);
+    const mock = new MockSiPerformer({ port });
+    await mock.start();
+    const hub = new IemHub(fakeIemEngine('XR16').engine);
+    const http = createServer((_req, res) => res.end('iem'));
+    const iemWs = new IemWsServer(hub);
+    iemWs.attachHttp(http);
+    await new Promise<void>((resolve) => http.listen(httpPort, '127.0.0.1', () => resolve()));
+    const sockets: Array<{ close(): void }> = [];
     try {
-      const pinFirst = await field.open('aux1', DEVICE_A);
-      assert.equal((await pinFirst.waitFor('IEM_NEED_PIN')).loginMode, 'pin');
-      pinFirst.send({ type: 'IEM_LOGIN', pin: '2468' });
-      await pinFirst.waitFor('IEM_SESSION');
-      const alice = await field.hub.saveUser({ loginId: 'alice', displayName: '앨리스', part: '보컬', password: 'pass1234' });
-      assert.match(String((await pinFirst.waitFor('IEM_CLOSED')).reason), /개인 로그인으로 바뀌어/);
-      const saved = await readFile(path.join(field.tempDir, 'iem-users.json'), 'utf8');
-      assert.doesNotMatch(saved, /pass1234/);
-      assert.match(saved, /scrypt\$/);
-
-      const pinNow = await field.open('aux1', DEVICE_A);
-      await pinNow.waitFor('IEM_NEED_PIN');
-      pinNow.send({ type: 'IEM_LOGIN', pin: '2468' });
-      assert.match(String((await pinNow.waitFor('IEM_REJECT')).reason), /개인 아이디로 로그인/);
-
-      const wrong = await field.login('aux1', DEVICE_A, 'alice', 'nope0000');
-      assert.match(String((await wrong.waitFor('IEM_REJECT')).reason), /아이디나 비밀번호가 틀렸습니다/);
-
-      const phone = await field.login('aux1', DEVICE_A, 'alice', 'pass1234', true);
-      const session = await phone.waitFor('IEM_SESSION');
-      assert.equal((session.user as { displayName: string }).displayName, '앨리스');
-      const token = String(session.rememberToken);
-      assert.match(token, /^[0-9a-f]{48}$/);
-      assert.doesNotMatch(await readFile(path.join(field.tempDir, 'iem-users.json'), 'utf8'), new RegExp(token));
-      const state = await phone.waitFor('IEM_STATE');
-      assert.equal((state.user as { loginId: string }).loginId, 'alice');
-      assert.equal(field.hub.adminDevices()[0]?.lastUserName, '앨리스');
-
-      const again = await field.open('aux1', DEVICE_A);
-      await again.waitFor('IEM_NEED_PIN');
-      again.send({ type: 'IEM_TOKEN_LOGIN', token });
-      await again.waitFor('IEM_SESSION');
-      const otherDevice = await field.open('aux1', DEVICE_B);
-      await otherDevice.waitFor('IEM_NEED_PIN');
-      otherDevice.send({ type: 'IEM_TOKEN_LOGIN', token });
-      assert.equal((await otherDevice.waitFor('IEM_NEED_PIN')).tokenInvalid, true);
-
-      again.send({ type: 'IEM_LOGOUT' });
-      await again.waitFor('IEM_LOGGED_OUT');
-      const afterLogout = await field.open('aux1', DEVICE_A);
-      await afterLogout.waitFor('IEM_NEED_PIN');
-      afterLogout.send({ type: 'IEM_TOKEN_LOGIN', token });
-      assert.equal((await afterLogout.waitFor('IEM_NEED_PIN')).tokenInvalid, true);
-
-      await field.hub.resetUserPassword(alice.userId, 'newpass99');
-      assert.match(String((await phone.waitFor('IEM_CLOSED')).reason), /관리자가 비밀번호를 바꿨습니다/);
-      const old = await field.login('aux1', DEVICE_A, 'alice', 'pass1234');
-      await old.waitFor('IEM_REJECT');
-      const fresh = await field.login('aux1', DEVICE_A, 'alice', 'newpass99');
-      await fresh.waitFor('IEM_SESSION');
-    } finally {
-      await field.stop();
-    }
-  });
-
-  it('팀 시간: 구성원만 접속, 시간대가 바뀌면 비구성원 끊김, 중복 구성원 유지, 관리자 PIN 임시 허용', async () => {
-    const field = await startIemField(13818, 18095, sunday(11));
-    try {
-      const alice = await field.hub.saveUser({ loginId: 'alice', displayName: '앨리스', part: '보컬', password: 'pass1234' });
-      const bob = await field.hub.saveUser({ loginId: 'bob', displayName: '밥', part: '건반', password: 'pass1234' });
-      const carol = await field.hub.saveUser({ loginId: 'carol', displayName: '캐럴', part: '드럼', password: 'pass1234' });
-      await field.hub.saveUser({ loginId: 'dave', displayName: '데이브', part: '', password: 'pass1234' });
-      await field.hub.saveTeams({
-        teams: [
-          { teamId: 'reh', name: '리허설', memberUserIds: [alice.userId, bob.userId], allowedBusIds: [], slots: [{ slotId: 's1', label: '', days: [0], start: '10:00', end: '12:00' }] },
-          { teamId: 'svc', name: '예배', memberUserIds: [bob.userId, carol.userId], allowedBusIds: ['aux1'], slots: [{ slotId: 's2', label: '', days: [0], start: '12:00', end: '13:00' }] },
-        ],
-        adminPin: '9999',
-      });
-      const a = await field.login('aux2', DEVICE_A, 'alice', 'pass1234');
-      await a.waitFor('IEM_SESSION');
-      const b = await field.login('aux1', DEVICE_B, 'bob', 'pass1234');
-      await b.waitFor('IEM_SESSION');
-      const c = await field.login('aux1', DEVICE_C, 'carol', 'pass1234');
-      const denied = await c.waitFor('IEM_DENIED');
-      assert.equal(denied.reason, '지금은 접속할 수 없습니다(현재 팀: 리허설)');
-      c.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -3 });
-      await c.waitFor('IEM_REJECT');
-
-      const d = await field.login('aux1', 'd'.repeat(32), 'dave', 'pass1234');
-      const unregistered = await d.waitFor('IEM_DENIED');
-      assert.match(String(unregistered.reason), /어느 팀에도 들어 있지 않은 사용자/);
-      assert.equal(unregistered.adminPinEnabled, true);
-      d.send({ type: 'IEM_ADMIN_PIN', pin: '1111' });
-      assert.match(String((await d.waitFor('IEM_REJECT')).reason), /관리자 비밀번호가 틀렸습니다/);
-      d.send({ type: 'IEM_ADMIN_PIN', pin: '9999' });
-      await d.waitFor('IEM_SESSION');
-
-      field.setNow(sunday(12, 0, 5));
-      await field.hub.tick();
-      assert.equal((await a.waitFor('IEM_CLOSED')).reason, '지금은 접속할 수 없습니다(현재 팀: 예배)');
-      b.clear();
-      b.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -6 });
-      await b.waitFor('IEM_STATE');
-      const c2 = await field.login('aux1', DEVICE_C, 'carol', 'pass1234');
-      await c2.waitFor('IEM_SESSION');
-      const users = field.hub.adminUsers();
-      assert.deepEqual(users.find((user) => user.loginId === 'bob')?.teamNames, ['리허설', '예배']);
-      assert.equal(users.find((user) => user.loginId === 'bob')?.connectedBusId, 'aux1');
-
-      await field.hub.setManualTeams(['reh']);
-      assert.match(String((await c2.waitFor('IEM_CLOSED')).reason), /현재 팀: 리허설/);
-    } finally {
-      await field.stop();
-    }
-  });
-
-  it('폰↔메인 동기화: 폰 저장이 메인에 올라가고, 메인에서 고친 값이 폰에 내려가며, 오래된 값은 지고, 폰에서 적용할 때 0 dB 제한', async () => {
-    const field = await startIemField(13819, 18096, sunday(11));
-    try {
-      const alice = await field.hub.saveUser({ loginId: 'alice', displayName: '앨리스', part: '보컬', password: 'pass1234' });
-      const phone = await field.login('aux1', DEVICE_A, 'alice', 'pass1234');
-      await phone.waitFor('IEM_SESSION');
-      assert.equal((await phone.waitFor('IEM_MAIN_PRESET')).preset, null);
-      const state = await phone.waitFor('IEM_STATE');
-      const consoleKey = String(state.consoleKey);
-      const mine: IemPersonalPreset = {
-        name: '앨리스',
-        consoleKey,
+      await hub.start();
+      await hub.saveAdminBus({
         busId: 'aux1',
-        savedAt: sunday(11).toISOString(),
-        masterDb: -2,
-        sends: [{ channelId: 'ch01', levelDb: -8, muted: false }],
-      };
-      phone.send({ type: 'IEM_SYNC_PRESET', preset: mine });
-      assert.equal((await phone.waitFor('IEM_SYNC_RESULT')).accepted, true);
-      let main = field.hub.adminUsers()[0]?.presets[0];
-      assert.equal(main?.source, 'phone');
-      assert.equal(main?.sends[0]?.levelDb, -8);
+        enabled: true,
+        pinCode: '2468',
+        maxLevelDb: 0,
+        control: { mixName: 'MIX 1', route: 'hiqnet', hiqnet: { ...defaultSiPerformerRoute(0, '127.0.0.1'), port } },
+      });
+      const token = (await hub.adminBuses()).find((bus) => bus.busId === 'aux1')?.accessToken ?? '';
+      const phone = await openIemSocket(httpPort);
+      sockets.push(phone);
+      phone.send({ type: 'IEM_HELLO', busId: 'aux1', accessToken: token, deviceId: 'a'.repeat(32) });
+      const need = await phone.waitFor('IEM_NEED_PIN');
+      assert.equal(need.loginMode, undefined);
 
-      field.setNow(sunday(11, 5));
-      await field.hub.updateUserPreset(alice.userId, { consoleKey, busId: 'aux1', sends: [{ channelId: 'ch01', levelDb: -4, muted: false }] });
-      const pushed = await phone.waitFor('IEM_MAIN_PRESET', (message) => message.preset !== null);
-      assert.equal((pushed.preset as IemPersonalPreset).source, 'main');
-      assert.equal((pushed.preset as IemPersonalPreset).sends[0]?.levelDb, -4);
-
-      phone.send({ type: 'IEM_SYNC_PRESET', preset: { ...mine, savedAt: sunday(11, 1).toISOString() } });
-      const lost = await phone.waitFor('IEM_SYNC_RESULT');
-      assert.equal(lost.accepted, false);
-      assert.equal((lost.preset as IemPersonalPreset).source, 'main');
-      main = field.hub.adminUsers()[0]?.presets[0];
-      assert.equal(main?.sends[0]?.levelDb, -4);
-
-      const secondPhone = await field.login('aux1', DEVICE_B, 'alice', 'pass1234');
-      const down = await secondPhone.waitFor('IEM_MAIN_PRESET');
-      assert.equal((down.preset as IemPersonalPreset).sends[0]?.levelDb, -4);
+      for (const type of ['IEM_USER_LOGIN', 'IEM_TOKEN_LOGIN', 'IEM_ADMIN_PIN', 'IEM_SYNC_PRESET']) {
+        phone.send({ type, loginId: 'alice', password: 'x', token: 'x', pin: '9999' });
+        assert.match(String((await phone.waitFor('IEM_REJECT')).reason), /개인 인이어에서 할 수 없습니다/);
+      }
+      phone.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -3 });
+      assert.match(String((await phone.waitFor('IEM_REJECT')).reason), /먼저 비밀번호/);
+      phone.send({ type: 'IEM_LOGIN', pin: '1111' });
+      assert.match(String((await phone.waitFor('IEM_REJECT')).reason), /비밀번호가 틀렸습니다/);
+      phone.send({ type: 'IEM_LOGIN', pin: '2468' });
+      const session = await phone.waitFor('IEM_SESSION');
+      assert.equal(session.user, undefined);
+      const state = await phone.waitFor('IEM_STATE');
+      assert.equal(state.user, undefined);
+      assert.equal(hub.connectedCount(), 1);
 
       phone.send({
         type: 'IEM_APPLY_PRESET',
@@ -2360,93 +2125,23 @@ describe('개인 인이어 사용자·팀·자동 적용', () => {
       const result = await phone.waitFor('IEM_PRESET_RESULT');
       assert.deepEqual(result.skippedMissing, ['ch99']);
       assert.equal(result.appliedMaster, true);
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(0));
-      assert.equal(field.mock.read('1.0.0.1', siBusMasterLevelPid(1)), dbToSiLevel(0));
+      assert.equal(mock.read(siMixSendsObject(1), 81), dbToSiLevel(0));
+      assert.equal(mock.read('1.0.0.1', siBusMasterLevelPid(1)), dbToSiLevel(0));
+
+      assert.equal(await readFile(path.join(tempDir, 'iem-users.json'), 'utf8'), legacyUsers);
+      assert.equal(await readFile(path.join(tempDir, 'iem-teams.json'), 'utf8'), legacyTeams);
     } finally {
-      await field.stop();
-    }
-  });
-
-  it('팀 시간 자동 적용(스마트큐 방식): 예고 → 자동 GO 페이드 → 기록, 대기·GO, 건너뛰기, 취소, 되돌리기', async () => {
-    const field = await startIemField(13820, 18097, sunday(11, 59, 0));
-    try {
-      const hub = field.hub;
-      const alice = await hub.saveUser({ loginId: 'alice', displayName: '앨리스', part: '보컬', password: 'pass1234' });
-      const consoleKey = 'HIQNET:127.0.0.1:13820';
-      await hub.saveTeams({
-        teams: [
-          { teamId: 'svc', name: '예배', memberUserIds: [alice.userId], allowedBusIds: [], slots: [{ slotId: 's1', label: '', days: [0], start: '12:00', end: '13:00' }] },
-        ],
-        autoApply: true,
-        fadeSec: 1,
+      for (const socket of sockets) socket.close();
+      await iemWs.stop();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await hub.stop();
+      await mock.stop();
+      keys.forEach((key, index) => {
+        const value = previous[index];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       });
-      const preset = await hub.saveUserPreset(alice.userId, 'aux1');
-      assert.equal(preset.consoleKey, consoleKey);
-      await hub.updateUserPreset(alice.userId, {
-        consoleKey,
-        busId: 'aux1',
-        masterDb: 5,
-        sends: [{ channelId: 'ch01', levelDb: -10, muted: false }],
-      });
-      field.mock.surfaceSet(siMixSendsObject(1), 81, dbToSiLevel(-30));
-
-      field.setNow(sunday(12, 10));
-      await hub.saveTeams(hub.teamConfig());
-      await hub.tick();
-      assert.equal(hub.cueStatus().log.some((entry) => entry.kind === 'AUTO_GO'), false);
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(-30));
-      field.setNow(sunday(13, 0, 1));
-      await hub.tick();
-      field.setNow(sunday(11, 59, 0));
-      await hub.saveTeams(hub.teamConfig());
-      await hub.tick();
-      field.setNow(sunday(11, 59, 31));
-      await hub.tick();
-      field.setNow(sunday(11, 59, 50));
-      await hub.tick();
-      let log = hub.cueStatus().log;
-      assert.equal(log.filter((entry) => entry.kind === 'STANDBY').length, 2);
-
-      field.setNow(sunday(12, 0, 1));
-      await hub.tick();
-      log = hub.cueStatus().log;
-      assert.ok(log.some((entry) => entry.kind === 'AUTO_GO' && /aux1←앨리스/.test(entry.text)));
-      assert.ok(log.some((entry) => entry.kind === 'DONE'));
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(-10));
-      assert.equal(field.mock.read('1.0.0.1', siBusMasterLevelPid(1)), dbToSiLevel(0));
-
-      await hub.cueUndo();
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(-30));
-      assert.ok(hub.cueStatus().log.some((entry) => entry.kind === 'UNDO'));
-
-      field.setNow(sunday(13, 0, 1));
-      await hub.tick();
-      await hub.saveTeams({ ...hub.teamConfig(), autoApply: false });
-      field.setNow(sunday(13, 5));
-      hub.cueSkip('svc');
-      assert.equal(hub.cueStatus().upcoming.find((item) => item.teamId === 'svc')?.skipped, true);
-      field.setNow(new Date(2027, 0, 3, 12, 0, 2));
-      await hub.tick();
-      assert.ok(hub.cueStatus().log.some((entry) => entry.kind === 'SKIP' && /적용하지 않았습니다/.test(entry.text)));
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(-30));
-
-      field.setNow(new Date(2027, 0, 3, 13, 0, 1));
-      await hub.tick();
-      field.setNow(new Date(2027, 0, 10, 12, 0, 2));
-      await hub.tick();
-      assert.deepEqual(hub.cueStatus().waitingTeamIds, ['svc']);
-      assert.ok(hub.cueStatus().log.some((entry) => entry.kind === 'WAIT'));
-      await hub.saveTeams({ ...hub.teamConfig(), fadeSec: 3 });
-      await hub.cueGo('svc');
-      await delay(400);
-      assert.ok(hub.cueStatus().running);
-      hub.cueCancel();
-      const started = Date.now();
-      while (hub.cueStatus().running && Date.now() - started < 5000) await delay(50);
-      assert.ok(hub.cueStatus().log.some((entry) => entry.kind === 'CANCEL'));
-      assert.equal(field.mock.read(siMixSendsObject(1), 81), dbToSiLevel(-30));
-    } finally {
-      await field.stop();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

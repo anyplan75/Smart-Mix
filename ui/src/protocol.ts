@@ -10,8 +10,6 @@ import type {
   CommandResultMessage,
   ConsoleState,
   IemBusControl,
-  IemPersonalPreset,
-  IemTeam,
   IemControlCapabilities,
 } from '@console-ai-hub/shared';
 
@@ -54,57 +52,6 @@ export interface UiStateMessage {
   lightSync?: UiLightSyncState;
   iemBuses?: UiIemBus[];
   iemConnectedCount?: number;
-  iemUsers?: UiIemUser[];
-  iemDevices?: UiIemDevice[];
-  iemTeams?: UiIemTeams;
-  iemCue?: UiIemCue | null;
-}
-
-/** 메인에 등록한 인이어 사용자. 비밀번호는 오지 않습니다 */
-export interface UiIemUser {
-  userId: string;
-  loginId: string;
-  displayName: string;
-  part: string;
-  createdAt: string;
-  tempAllowUntil: string | null;
-  rememberedDevices: number;
-  presets: IemPersonalPreset[];
-  teamNames: string[];
-  connectedBusId: string | null;
-}
-
-export interface UiIemDevice {
-  deviceId: string;
-  name: string;
-  firstSeenAt: string;
-  lastSeenAt: string;
-  lastIp: string;
-  mac: string | null;
-  macRandomized: boolean;
-  lastBusId: string;
-  userAgent: string;
-  connectedBusId: string | null;
-  lastUserName: string;
-}
-
-export interface UiIemTeams {
-  teams: IemTeam[];
-  manualTeamIds: string[] | null;
-  autoApply: boolean;
-  fadeSec: number;
-  adminPinSet: boolean;
-}
-
-export interface UiIemCue {
-  autoApply: boolean;
-  fadeSec: number;
-  activeTeamIds: string[];
-  waitingTeamIds: string[];
-  running: { teamId: string; teamName: string; startedAt: string; progress: number } | null;
-  lastRun: { teamId: string; teamName: string; at: string } | null;
-  upcoming: Array<{ teamId: string; teamName: string; slotLabel: string; startsAt: string; skipped: boolean }>;
-  log: Array<{ at: string; kind: string; teamName: string; text: string }>;
 }
 
 export interface UiIemBus {

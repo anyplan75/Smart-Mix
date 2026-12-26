@@ -16,9 +16,9 @@ Thumbs.db
 engine/logs/
 engine/data/last-session.json
 engine/data/iem-config.json
+# 빌드 9 이전 인이어 사용자·팀·기기 자료(지금은 안 씀). 남아 있으면 올라가지 않게 둠
 engine/data/iem-devices.json
 engine/data/iem-teams.json
-# 개인 인이어 사용자: 비밀번호 해시·로그인 유지 열쇠가 들어 있음
 engine/data/iem-users.json
 EXE/
 

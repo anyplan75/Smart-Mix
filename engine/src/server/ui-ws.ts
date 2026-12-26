@@ -17,9 +17,7 @@ import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
 import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
 import { INTERCOM_WS_PORT } from './intercom-ws.js';
 import type { LightSyncRuntime } from '../audio/light-sync-runtime.js';
-import type { IemAdminDevice, IemAdminUser, IemHub } from './iem-ws.js';
-import type { IemCueStatus } from './iem-cue.js';
-import type { IemTeamConfig } from '@console-ai-hub/shared';
+import type { IemHub } from './iem-ws.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
@@ -68,8 +66,7 @@ type UiInbound =
   | { type: 'UI_IEM_SAVE'; bus: Record<string, unknown> }
   | { type: 'UI_IEM_REGEN_TOKEN'; busId: string }
   | { type: 'UI_IEM_SAVE_DEFAULT'; busId: string }
-  | { type: 'UI_IEM_KICK_ALL' }
-  | { type: 'UI_IEM_ADMIN'; action: string; [key: string]: unknown };
+  | { type: 'UI_IEM_KICK_ALL' };
 
 export interface UiStateMessage {
   type: 'UI_STATE';
@@ -117,11 +114,6 @@ export interface UiStateMessage {
     connectedCount: number;
   }>;
   iemConnectedCount: number;
-  iemUsers: IemAdminUser[];
-  iemDevices: IemAdminDevice[];
-  /** 팀 설정. 관리자 비밀번호는 그대로 보내지 않고 정해졌는지만 알립니다 */
-  iemTeams: Omit<IemTeamConfig, 'adminPin'> & { adminPinSet: boolean };
-  iemCue: IemCueStatus | null;
 }
 
 export interface UiStyleDocMessage {
@@ -176,7 +168,7 @@ export class UiWsServer {
     this.bindIem(iem);
   }
 
-  /** 연주자 접속·팀 큐가 바뀌면 메인 화면을 잠시 모아서 한 번 새로 그립니다 */
+  /** 연주자 접속이 바뀌면 메인 화면을 잠시 모아서 한 번 새로 그립니다 */
   private bindIem(iem: IemHub): void {
     iem.onChange(() => {
       if (this.iemBroadcastTimer || this.clients.size === 0) return;
@@ -547,18 +539,6 @@ export class UiWsServer {
       await this.broadcastState();
       return;
     }
-    if (message.type === 'UI_IEM_ADMIN') {
-      const summary = await this.iemAdmin(message);
-      this.send(socket, {
-        type: 'COMMAND_RESULT',
-        cmdId: `ui-iem-${String(message.action)}-${Date.now()}`,
-        status: 'APPLIED',
-        summary,
-        verifiedByConsole: false,
-      });
-      await this.broadcastState();
-      return;
-    }
     if (message.type === 'COMMAND_UNDO') {
       const cmdId = 'cmdId' in message && message.cmdId ? message.cmdId : 'ui-undo';
       const snapshotId =
@@ -602,106 +582,7 @@ export class UiWsServer {
       lightSync: this.lightFields(),
       iemBuses: this.iem ? await this.iem.adminBuses() : [],
       iemConnectedCount: this.iem?.connectedCount() ?? 0,
-      ...this.iemFields(),
     };
-  }
-
-  private iemFields(): Pick<UiStateMessage, 'iemUsers' | 'iemDevices' | 'iemTeams' | 'iemCue'> {
-    const iem = this.iem;
-    if (!iem) {
-      return {
-        iemUsers: [],
-        iemDevices: [],
-        iemTeams: { teams: [], manualTeamIds: null, autoApply: true, fadeSec: 3, adminPinSet: false },
-        iemCue: null,
-      };
-    }
-    const { adminPin, ...teams } = iem.teamConfig();
-    return {
-      iemUsers: iem.adminUsers(),
-      iemDevices: iem.adminDevices(),
-      iemTeams: { ...teams, adminPinSet: Boolean(adminPin) },
-      iemCue: iem.cueStatus(),
-    };
-  }
-
-  /** 메인 화면의 인이어 사용자·팀·기기·큐 단추. 결과 문장을 돌려줍니다 */
-  private async iemAdmin(message: { action: string; [key: string]: unknown }): Promise<string> {
-    const iem = this.requireIem();
-    const text = (key: string) => (typeof message[key] === 'string' ? (message[key] as string) : '');
-    switch (message.action) {
-      case 'saveUser': {
-        const user = await iem.saveUser({
-          ...(text('userId') ? { userId: text('userId') } : {}),
-          loginId: text('loginId'),
-          displayName: text('displayName'),
-          part: text('part'),
-          ...(text('password') ? { password: text('password') } : {}),
-        });
-        return `${user.displayName} 사용자를 저장했습니다`;
-      }
-      case 'resetPassword':
-        await iem.resetUserPassword(text('userId'), text('password'));
-        return '비밀번호를 바꿨습니다. 그 사람은 새 비밀번호로 다시 로그인합니다';
-      case 'removeUser':
-        await iem.removeUser(text('userId'));
-        return '사용자를 지웠습니다';
-      case 'tempAllowUser':
-        await iem.tempAllowUser(text('userId'), Number(message.hours) || 0);
-        return Number(message.hours) > 0 ? `${Number(message.hours)}시간 동안 접속을 허용했습니다` : '임시 허용을 거뒀습니다';
-      case 'saveUserPreset':
-        await iem.saveUserPreset(text('userId'), text('busId'));
-        return '지금 콘솔 값을 그 사람 값으로 저장했습니다';
-      case 'updateUserPreset':
-        await iem.updateUserPreset(text('userId'), {
-          consoleKey: text('consoleKey'),
-          busId: text('busId'),
-          masterDb: message.masterDb,
-          sends: message.sends,
-        });
-        return '메인에서 값을 고쳤습니다. 그 사람 폰에도 내려 갑니다';
-      case 'removeUserPreset':
-        await iem.removeUserPreset(text('userId'), text('consoleKey'), text('busId'));
-        return '저장값을 지웠습니다';
-      case 'applyUserPreset': {
-        const result = await iem.applyUserPreset(text('userId'), text('consoleKey'), text('busId'));
-        const skipped = result.skippedUnsupported.length + result.skippedMissing.length;
-        return `적용했습니다(센드 ${result.appliedSends}개${result.appliedMaster ? ', 마스터' : ''}${skipped ? `, 건너뜀 ${skipped}개` : ''})`;
-      }
-      case 'renameDevice':
-        await iem.renameDevice(text('deviceId'), text('name'));
-        return '기기 이름을 바꿨습니다';
-      case 'forgetDevice':
-        await iem.forgetDevice(text('deviceId'));
-        return '기기 기록을 지웠습니다';
-      case 'saveTeams': {
-        const current = iem.teamConfig();
-        const raw = (message.config ?? {}) as Record<string, unknown>;
-        if (typeof raw.adminPin === 'string' && raw.adminPin !== '' && !/^\d{4,8}$/.test(raw.adminPin)) {
-          throw new Error('관리자 비밀번호는 숫자 4~8자리로 정해 주세요');
-        }
-        const adminPin = typeof raw.adminPin === 'string' && raw.adminPin !== '' ? raw.adminPin : current.adminPin;
-        await iem.saveTeams({ ...raw, adminPin: raw.clearAdminPin === true ? '' : adminPin });
-        return '팀 설정을 저장했습니다';
-      }
-      case 'setManualTeams':
-        await iem.setManualTeams(Array.isArray(message.teamIds) ? message.teamIds.map(String) : null);
-        return Array.isArray(message.teamIds) ? '지금 팀을 직접 정했습니다' : '시간표대로 돌아갑니다';
-      case 'cueGo':
-        await iem.cueGo(text('teamId'));
-        return '팀 값을 적용하기 시작했습니다';
-      case 'cueSkip':
-        iem.cueSkip(text('teamId'));
-        return '다음 자동 적용을 건너뜁니다';
-      case 'cueCancel':
-        iem.cueCancel();
-        return '적용을 취소하고 이전 값으로 돌립니다';
-      case 'cueUndo':
-        await iem.cueUndo();
-        return '마지막 적용을 되돌렸습니다';
-      default:
-        throw new Error('알 수 없는 인이어 관리 요청입니다');
-    }
   }
 
   private requireIem(): IemHub {
