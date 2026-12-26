@@ -475,19 +475,23 @@ select {
     position: absolute;
     inset: 0;
   }
-  .led-meter.is-vertical .led-dim,
   .led-meter.is-vertical .led-lit {
     background: linear-gradient(0deg, #10b981 0%, #10b981 68%, #f59e0b 72%, #f59e0b 88%, #ef4444 92%, #ef4444 100%);
   }
-  .led-meter.is-horizontal .led-dim,
   .led-meter.is-horizontal .led-lit {
     background: linear-gradient(90deg, #10b981 0%, #10b981 68%, #f59e0b 72%, #f59e0b 88%, #ef4444 92%, #ef4444 100%);
   }
-  .led-meter .led-dim {
-    opacity: 0.12;
+  /* 꺼진 칸: 켜진 색 위에 바탕색을 88% 덮어 흐린 LED처럼 보입니다. transform만 바뀌어 화면 합성만 다시 합니다 */
+  .led-meter .led-off {
+    background: rgba(5, 6, 8, 0.88);
+    will-change: transform;
+    transition: transform 80ms linear;
   }
-  .led-meter .led-lit {
-    transition: clip-path 80ms linear;
+  .led-meter.is-vertical .led-off {
+    transform-origin: top;
+  }
+  .led-meter.is-horizontal .led-off {
+    transform-origin: right;
   }
   .led-meter.is-vertical .led-gaps {
     background: repeating-linear-gradient(0deg, transparent 0 3px, #050608 3px 4px);

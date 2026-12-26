@@ -4,6 +4,8 @@
  *
  * 원격 화면 전용 WebSocket 서버입니다.
  * 기본 포트는 9101이고, 미터는 초당 25회로 묶어 보냅니다.
+ * 화면이 처음 붙을 때만 전체 상태(UI_STATE)를 보내고, 그다음은 바뀐 채널·값만 CHANNEL_PATCH로 보냅니다.
+ * 미터(UI_METERS)는 달라진 채널만 0.5 dB 단위로, 조명 상태(UI_LIGHT_STATE)는 바뀔 때만 보냅니다.
  */
 
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -18,6 +20,7 @@ import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
 import { INTERCOM_WS_PORT } from './intercom-ws.js';
 import type { LightSyncRuntime } from '../audio/light-sync-runtime.js';
 import type { IemHub } from './iem-ws.js';
+import { baselineOf, diffMeters, diffUiState, type UiStateBaseline } from './ui-state-diff.js';
 
 export const UI_WS_PORT = 9101;
 /** 초당 25회. 20~30회 범위 안입니다 */
@@ -123,8 +126,20 @@ export interface UiStyleDocMessage {
 
 export interface UiMeterMessage {
   type: 'UI_METERS';
+  /** 달라진 채널 미터(dB, 0.5 단위) */
   meters: Record<string, number>;
-  timestamp: number;
+  /** 달라진 조명 감도 막대(0~1) */
+  light?: Record<string, number>;
+  /** 처음 보내는 전체 값 */
+  full?: boolean;
+}
+
+/** 화면 하나에 마지막으로 보낸 값 */
+interface ClientBook {
+  baseline: UiStateBaseline | null;
+  meters: Map<string, number>;
+  lightLevels: Map<string, number>;
+  lightPrint: string;
 }
 
 export class UiWsServer {
@@ -136,6 +151,7 @@ export class UiWsServer {
   private readonly port: number;
   private server: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
+  private books = new Map<WebSocket, ClientBook>();
   private meterTimer: ReturnType<typeof setInterval> | null = null;
   private feedbackTimer: ReturnType<typeof setInterval> | null = null;
   /** 화면 요청과 상태 읽기를 한 줄로 세워 콘솔 조회가 겹치지 않게 합니다 */
@@ -190,6 +206,7 @@ export class UiWsServer {
     });
     server.on('connection', (socket) => {
       this.clients.add(socket);
+      this.books.set(socket, { baseline: null, meters: new Map(), lightLevels: new Map(), lightPrint: '' });
       void this.enqueueWork(() => this.sendState(socket));
       socket.on('message', (data) => {
         const raw = String(data);
@@ -198,6 +215,7 @@ export class UiWsServer {
       });
       socket.on('close', () => {
         this.clients.delete(socket);
+        this.books.delete(socket);
       });
     });
     this.meterTimer = setInterval(() => {
@@ -228,6 +246,7 @@ export class UiWsServer {
     }
     for (const client of this.clients) client.terminate();
     this.clients.clear();
+    this.books.clear();
     if (!this.server) return;
     await new Promise<void>((resolve, reject) => {
       this.server?.close((error) => {
@@ -290,6 +309,22 @@ export class UiWsServer {
         summary: error instanceof Error ? error.message : '화면 요청을 처리하지 못했습니다',
         verifiedByConsole: false,
       });
+      const channelId = (message as { channelId?: unknown }).channelId;
+      if (typeof channelId === 'string' && CHANNEL_MESSAGE_TYPES.has(message.type)) this.rollbackChannel(channelId);
+    }
+  }
+
+  /**
+   * 콘솔에 쓰기·다시 읽기가 실패하면, 화면이 먼저 바꿔 둔 값을 마지막으로 확인된 값으로 되돌립니다.
+   * 콘솔이 끊겨 새로 읽을 수 없어도 되게, 화면마다 마지막으로 보낸 값으로 되돌립니다.
+   */
+  private rollbackChannel(channelId: string): void {
+    for (const client of this.clients) {
+      const prints = this.books.get(client)?.baseline?.channels.get(channelId);
+      if (!prints) continue;
+      const channel: Record<string, unknown> = {};
+      for (const [key, print] of prints) channel[key] = JSON.parse(print) as unknown;
+      this.send(client, { type: 'CHANNEL_PATCH', channels: { [channelId]: channel }, forced: [channelId] });
     }
   }
 
@@ -304,13 +339,13 @@ export class UiWsServer {
         ...(message.confirmed === true ? { confirmed: true } : {}),
       });
       this.send(socket, result);
-      await this.broadcastState();
+      await this.broadcastState(result.status === 'APPLIED' ? [] : [message.channelId]);
       return;
     }
     if (message.type === 'UI_SET_DETAIL') {
       const result = await this.engine.applyUiDetail(message.channelId, message.detail, message.value);
       this.send(socket, result);
-      await this.broadcastState();
+      await this.broadcastState(result.status === 'APPLIED' ? [] : [message.channelId]);
       return;
     }
     if (message.type === 'UI_SET_AFS2') {
@@ -322,7 +357,7 @@ export class UiWsServer {
     if (message.type === 'UI_SET_RECALL_SAFE') {
       const result = this.engine.setRecallSafe(message.channelId, message.recallSafe);
       this.send(socket, result);
-      await this.broadcastState();
+      await this.broadcastState(result.status === 'APPLIED' ? [] : [message.channelId]);
       return;
     }
     if (message.type === 'UI_SET_STYLE') {
@@ -549,14 +584,32 @@ export class UiWsServer {
     }
   }
 
+  /** 이 화면에 전체 상태를 보내고, 그 상태를 다음 차분의 기준으로 삼습니다 */
   private async sendState(socket: WebSocket): Promise<void> {
     const payload = await this.buildStateMessage();
+    const book = this.books.get(socket);
+    if (book) book.baseline = baselineOf(payload);
     this.send(socket, payload);
   }
 
-  private async broadcastState(): Promise<void> {
+  /**
+   * 화면마다 마지막으로 보낸 상태와 비교해 바뀐 것만 보냅니다.
+   * forced 채널은 화면이 낙관적으로 바꾼 값을 버리고 엔진 값으로 되돌리게 전체를 보냅니다.
+   */
+  private async broadcastState(forced: readonly string[] = []): Promise<void> {
+    if (this.clients.size === 0) return;
     const payload = await this.buildStateMessage();
-    for (const client of this.clients) this.send(client, payload);
+    for (const client of this.clients) {
+      const book = this.books.get(client);
+      if (!book?.baseline) {
+        if (book) book.baseline = baselineOf(payload);
+        this.send(client, payload);
+        continue;
+      }
+      const { patch, baseline } = diffUiState(book.baseline, payload, forced);
+      book.baseline = baseline;
+      if (patch) this.send(client, patch);
+    }
   }
 
   private async buildStateMessage(): Promise<UiStateMessage> {
@@ -618,17 +671,38 @@ export class UiWsServer {
     if (applied) await this.broadcastState();
   }
 
+  /** 미터와 조명 감도 막대는 달라진 것만, 조명 상태는 바뀔 때만 보냅니다 */
   private broadcastMeters(): void {
-    if (this.engine.isOfflinePrep()) return;
-    const payload: UiMeterMessage = {
-      type: 'UI_METERS',
-      meters: this.engine.readMeters(),
-      timestamp: Date.now(),
-    };
-    for (const client of this.clients) this.send(client, payload);
-    if (this.light) {
-      const lightPayload = { type: 'UI_LIGHT_STATE', lightSync: this.light.getUiSnapshot() };
-      for (const client of this.clients) this.send(client, lightPayload);
+    if (this.clients.size === 0) return;
+    const meters = this.engine.isOfflinePrep() ? {} : this.engine.readMeters();
+    const lightSync = this.light?.getUiSnapshot() ?? null;
+    const levels: Record<string, number> = {};
+    for (const rule of lightSync?.rules ?? []) levels[rule.id] = rule.level;
+    // 감도 막대 값과 흔들리는 BPM 소수점은 조명 상태 비교에서 뺍니다
+    const lightPrint = lightSync
+      ? JSON.stringify({ ...lightSync, bpm: Math.round(lightSync.bpm), rules: lightSync.rules.map((rule) => ({ ...rule, level: 0 })) })
+      : '';
+    for (const client of this.clients) {
+      const book = this.books.get(client);
+      if (!book) continue;
+      const full = book.meters.size === 0;
+      const changed = diffMeters(book.meters, meters);
+      const light = diffMeters(book.lightLevels, levels, 0.02);
+      const hasMeters = Object.keys(changed).length > 0;
+      const hasLight = Object.keys(light).length > 0;
+      if (hasMeters || hasLight) {
+        const payload: UiMeterMessage = {
+          type: 'UI_METERS',
+          meters: changed,
+          ...(hasLight ? { light } : {}),
+          ...(full && hasMeters ? { full: true } : {}),
+        };
+        this.send(client, payload);
+      }
+      if (lightSync && book.lightPrint !== lightPrint) {
+        book.lightPrint = lightPrint;
+        this.send(client, { type: 'UI_LIGHT_STATE', lightSync });
+      }
     }
   }
 
@@ -672,6 +746,7 @@ export class UiWsServer {
   }
 }
 
+const CHANNEL_MESSAGE_TYPES = new Set<string>(['UI_SET_PARAM', 'UI_SET_DETAIL', 'UI_SET_RECALL_SAFE']);
 const SLOW_MESSAGE_TYPES = new Set(['UI_SET_STYLE', 'UI_CONFIRM', 'UI_INTERCOM']);
 
 function isSlowMessage(raw: string): boolean {

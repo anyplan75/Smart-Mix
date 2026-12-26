@@ -4,7 +4,7 @@
  *
  * 게인·HPF·컴프·센드·감도용 정밀 가로 슬라이더입니다.
  * 위 줄: 짧은 이름 + 값(고정폭 숫자). 아래 줄: 어두운 홈 + 작은 손잡이.
- * 0.1초마다 보내고 손을 떼면 한 번 더 보냅니다(useSliderValue). 더블탭은 기본값으로 돌아갑니다.
+ * 40ms마다 보내고 손을 떼면 한 번 더 보냅니다(useSliderValue). 더블탭은 기본값으로 돌아갑니다.
  */
 
 import { useCallback } from 'react';
@@ -31,6 +31,8 @@ interface ProSliderProps {
   /** 이름 줄 없이 한 줄로(폰 채널 목록) */
   inline?: boolean;
   className?: string;
+  /** 끄는 동안 엔진의 옛 값을 무시할 때 쓰는 키(dragGuard) */
+  guardKey?: string;
 }
 
 export function ProSlider({
@@ -47,8 +49,9 @@ export function ProSlider({
   testId,
   inline = false,
   className = '',
+  guardKey,
 }: ProSliderProps) {
-  const { shown, change, end } = useSliderValue(value, onCommit);
+  const { shown, change, end } = useSliderValue(value, onCommit, guardKey);
   const pos = toPos(shown, min, max, scale);
   const originPos = toPos(origin ?? min, min, max, scale);
 

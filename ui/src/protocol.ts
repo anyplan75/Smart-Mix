@@ -6,6 +6,7 @@
  */
 
 import type {
+  ChannelState,
   CommandAckMessage,
   CommandResultMessage,
   ConsoleState,
@@ -152,14 +153,34 @@ export interface UiStyleDocMessage {
   style: UiStyleDocument;
 }
 
+/**
+ * 가벼운 미터 메시지. 지난번과 달라진 채널(0.5 dB 단위)과 조명 감도 막대(0~1)만 담습니다.
+ * full이 true면 처음 보내는 전체 값입니다.
+ */
 export interface UiMeterMessage {
   type: 'UI_METERS';
   meters: Record<string, number>;
-  timestamp: number;
+  light?: Record<string, number>;
+  full?: boolean;
+}
+
+/** 최초 접속 뒤에는 바뀐 채널·값만 보내는 차분 패치입니다 */
+export interface UiChannelPatchMessage {
+  type: 'CHANNEL_PATCH';
+  /** 채널마다 바뀐 값만 */
+  channels?: Record<string, Partial<ChannelState>>;
+  removedChannels?: string[];
+  /** 콘솔 상태에서 채널 말고 바뀐 칸(연결·마스터·버스 등) */
+  console?: Partial<Omit<ConsoleState, 'channels'>>;
+  /** 화면 상태에서 바뀐 칸(잠금·스타일·기록·인이어 등) */
+  fields?: Partial<Omit<UiStateMessage, 'type' | 'state'>>;
+  /** 엔진이 다시 읽기에 실패해 원래 값으로 되돌려야 하는 채널. 끄는 중 보호막을 무시합니다 */
+  forced?: string[];
 }
 
 export type UiInboundMessage =
   | UiStateMessage
+  | UiChannelPatchMessage
   | UiMeterMessage
   | UiStyleDocMessage
   | UiLightStateMessage

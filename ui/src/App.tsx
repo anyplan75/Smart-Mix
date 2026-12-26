@@ -42,6 +42,14 @@ function DirectorApp() {
     [view.consoleState, view.connectionTarget],
   );
 
+  const liveLock = view.liveLock;
+  const lastSnapshotId = view.lastSnapshotId;
+  const toggleLock = useCallback(() => send({ type: 'UI_SET_LIVE_LOCK', enabled: !liveLock }), [liveLock, send]);
+  const undo = useCallback(() => {
+    if (!lastSnapshotId) return;
+    send({ type: 'COMMAND_UNDO', timestamp: Date.now(), undoSnapshotId: lastSnapshotId });
+  }, [lastSnapshotId, send]);
+
   // 되돌리기는 직전 스냅샷이 생긴 뒤 1초 동안만 켭니다
   useEffect(() => {
     if (!view.lastSnapshotId) {
@@ -66,15 +74,8 @@ function DirectorApp() {
         lastSummary={view.lastSummary}
         lastEngineUsed={view.lastEngineUsed}
         onTab={setTab}
-        onToggleLock={() => send({ type: 'UI_SET_LIVE_LOCK', enabled: !view.liveLock })}
-        onUndo={() => {
-          if (!view.lastSnapshotId) return;
-          send({
-            type: 'COMMAND_UNDO',
-            timestamp: Date.now(),
-            undoSnapshotId: view.lastSnapshotId,
-          });
-        }}
+        onToggleLock={toggleLock}
+        onUndo={undo}
       />
       <main className={`min-h-0 flex-1 p-2 ${tab === 'setup' ? 'overflow-y-auto' : 'overflow-hidden'}`}>
         {tab === 'simple' ? <LiveView view={view} send={send} /> : null}

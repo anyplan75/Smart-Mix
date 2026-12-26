@@ -484,7 +484,7 @@ export class IemHub {
     });
   }
 
-  /** 센드·마스터가 바뀌면 그 버스 폰들과 감독 화면(UI_STATE)을 함께 새로 그립니다 */
+  /** 센드·마스터가 바뀌면 그 버스 폰들과 감독 화면(CHANNEL_PATCH)을 함께 새로 그립니다 */
   private async broadcastBus(busId: string): Promise<void> {
     this.notifyChange();
     for (const client of this.clients) {

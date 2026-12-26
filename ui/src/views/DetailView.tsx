@@ -7,7 +7,7 @@
  * 연결된 콘솔의 채널 수·EQ 밴드 수·버스 수·AFS2 유무에 맞춰 화면이 자동으로 바뀝니다.
  */
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { ChannelState, ConsoleState, EqBandState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { useSliderValue } from '../components/useSliderValue.js';
@@ -16,6 +16,9 @@ import { ProSlider } from '../components/ProSlider.js';
 import { LedMeter } from '../components/LedMeter.js';
 import { channelNumber, roleColor } from '../components/roleColor.js';
 import { formatDb, formatHz } from '../components/scale.js';
+import { Probe } from '../components/Probe.js';
+import { beginGuard, detailKey, endGuard, paramKey } from '../dragGuard.js';
+import { sameChannelFields } from '../channelPatch.js';
 
 type DetailKind =
   | { kind: 'eq'; band: number; field: 'frequencyHz' | 'gainDb' | 'q' | 'enabled' }
@@ -32,6 +35,7 @@ const EQ_MIN_DB = -15;
 const EQ_MAX_DB = 15;
 const EQ_MIN_Q = 0.3;
 const EQ_MAX_Q = 10;
+const EQ_SEND_EVERY_MS = 40;
 
 export interface DetailUiState {
   selectedId: string;
@@ -116,23 +120,7 @@ export function DetailView({ view, send, ui, onUi }: DetailViewProps) {
             ) : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2 border-b border-line px-2 py-1.5">
-          <div className="seg" role="tablist">
-            {PANEL_TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={ui.panelTab === item.id}
-                data-testid={`detail-tab-${item.id}`}
-                onClick={() => onUi({ panelTab: item.id })}
-                className="hw-btn led-steel min-w-[76px]"
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <PanelTabs tab={ui.panelTab} onUi={onUi} />
         <div className="min-h-0 flex-1 overflow-y-auto p-2" data-testid="detail-panel-body">
           {selected && ui.panelTab === 'input' ? <InputPanel key={selected.channelId} channel={selected} send={send} /> : null}
           {selected && ui.panelTab === 'eq' ? <EqPanel key={selected.channelId} channel={selected} send={send} /> : null}
@@ -168,11 +156,9 @@ export function DetailView({ view, send, ui, onUi }: DetailViewProps) {
             <MixerStrip
               key={channel.channelId}
               channel={channel}
-              meter={view.meters[channel.channelId] ?? -90}
               selected={selected?.channelId === channel.channelId}
-              onSelect={() => onUi({ selectedId: channel.channelId })}
-              onFader={(value) => send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'faderDb', value })}
-              onMute={() => send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'mute', value: !channel.mute })}
+              send={send}
+              onUi={onUi}
             />
           ))}
         </div>
@@ -181,7 +167,32 @@ export function DetailView({ view, send, ui, onUi }: DetailViewProps) {
   );
 }
 
-function InputPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
+/** 처리 장치 하위 탭. 고른 탭이 바뀔 때만 다시 그립니다 */
+const PanelTabs = memo(function PanelTabs({ tab, onUi }: { tab: PanelTab; onUi: (patch: Partial<DetailUiState>) => void }) {
+  return (
+    <Probe id="detail-tabs">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-2 py-1.5">
+        <div className="seg" role="tablist">
+          {PANEL_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              data-testid={`detail-tab-${item.id}`}
+              onClick={() => onUi({ panelTab: item.id })}
+              className="hw-btn led-steel min-w-[76px]"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Probe>
+  );
+});
+
+const InputPanel = memo(function InputPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
   return (
     <div className="grid max-w-3xl grid-cols-2 gap-x-6 gap-y-3 p-1" data-testid="panel-input">
       <ProSlider
@@ -193,6 +204,7 @@ function InputPanel({ channel, send }: { channel: ChannelState; send: (payload: 
         resetValue={0}
         value={channel.gainDb}
         format={(value) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`}
+        guardKey={paramKey(channel.channelId, 'gainDb')}
         onCommit={(value) => send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'gainDb', value })}
       />
       <ProSlider
@@ -205,23 +217,26 @@ function InputPanel({ channel, send }: { channel: ChannelState; send: (payload: 
         resetValue={80}
         value={channel.hpfHz}
         format={(value) => `${Math.round(value)} Hz`}
+        guardKey={paramKey(channel.channelId, 'hpfHz')}
         onCommit={(value) => send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'hpfHz', value })}
       />
     </div>
   );
-}
+});
 
 const FREQ_LABELS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 const FREQ_MINOR = [30, 40, 60, 70, 80, 90, 300, 400, 600, 700, 800, 900, 3000, 4000, 6000, 7000, 8000, 9000];
 const GAIN_LINES = [-15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15];
 const GAIN_LABELS = [12, 6, 0, -6, -12];
 
-function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
+/** EQ 그래프. 고른 채널의 EQ 값이 바뀔 때만 다시 그립니다(미터·다른 채널 페이더와 무관) */
+const EqPanel = memo(function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
   const [localEq, setLocalEq] = useState<EqBandState[] | null>(null);
   const [activeBand, setActiveBand] = useState<number | null>(null);
   const bands = localEq ?? channel.eq;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragBand = useRef<number | null>(null);
+  const lastSentAt = useRef(0);
   useEffect(() => {
     if (dragBand.current === null) setLocalEq(null);
   }, [channel.eq]);
@@ -241,10 +256,16 @@ function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unk
     return () => observer.disconnect();
   }, []);
 
+  const bandKeys = (bandIndex: number) => [
+    detailKey(channel.channelId, { kind: 'eq', band: bandIndex, field: 'frequencyHz' }),
+    detailKey(channel.channelId, { kind: 'eq', band: bandIndex, field: 'gainDb' }),
+  ] as const;
+
+  /** 노드를 끄는 동안 40ms마다, 손을 떼면 한 번 더 주파수·게인을 보냅니다 */
   const commitBand = (bandIndex: number, next: EqBandState) => {
+    lastSentAt.current = performance.now();
     sendDetail(send, channel.channelId, { kind: 'eq', band: bandIndex, field: 'frequencyHz' }, next.frequencyHz);
     sendDetail(send, channel.channelId, { kind: 'eq', band: bandIndex, field: 'gainDb' }, next.gainDb);
-    sendDetail(send, channel.channelId, { kind: 'eq', band: bandIndex, field: 'q' }, next.q);
   };
 
   const pointerInPlot = (event: ReactPointerEvent<SVGSVGElement> | React.WheelEvent<SVGSVGElement>) => {
@@ -258,9 +279,16 @@ function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unk
     const point = pointerInPlot(event);
     if (!point) return;
     if (event.type === 'pointerdown') {
-      dragBand.current = nearestBand(bands, point.x, point.y, plot);
-      setActiveBand(dragBand.current);
+      const picked = nearestBand(bands, point.x, point.y, plot);
+      dragBand.current = picked;
+      setActiveBand(picked);
       event.currentTarget.setPointerCapture(event.pointerId);
+      const band = bands[picked];
+      const [freqKey, gainKey] = bandKeys(picked);
+      if (band) {
+        beginGuard(freqKey, band.frequencyHz);
+        beginGuard(gainKey, band.gainDb);
+      }
     }
     if (dragBand.current === null) return;
     const nextBands = bands.map((band, index) =>
@@ -273,12 +301,19 @@ function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unk
         : band,
     );
     setLocalEq(nextBands);
+    const index = dragBand.current;
+    const changed = nextBands[index];
     if (event.type === 'pointerup' || event.type === 'pointercancel') {
-      const index = dragBand.current;
       dragBand.current = null;
-      const changed = nextBands[index];
-      if (changed) commitBand(index, changed);
+      const [freqKey, gainKey] = bandKeys(index);
+      if (changed) {
+        commitBand(index, changed);
+        endGuard(freqKey, changed.frequencyHz);
+        endGuard(gainKey, changed.gainDb);
+      }
       window.setTimeout(() => setLocalEq(null), 1500);
+    } else if (event.type === 'pointermove' && changed && performance.now() - lastSentAt.current >= EQ_SEND_EVERY_MS) {
+      commitBand(index, changed);
     }
   };
 
@@ -299,104 +334,114 @@ function EqPanel({ channel, send }: { channel: ChannelState; send: (payload: unk
   const plotBottom = plot.top + plot.height;
 
   return (
-    <div className="flex h-full min-h-[150px] gap-2" data-testid="panel-eq">
-      <div className="min-w-0 flex-1 overflow-hidden rounded-hw border border-line bg-scope">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${size.width} ${size.height}`}
-          preserveAspectRatio="none"
-          className="eq-graph touch-lock"
-          data-testid="eq-graph"
-          onPointerDown={onPointer}
-          onPointerMove={(event) => {
-            if (dragBand.current === null) return;
-            onPointer(event);
-          }}
-          onPointerUp={onPointer}
-          onPointerCancel={onPointer}
-          onWheel={onWheel}
-        >
-          {FREQ_MINOR.map((hz) => {
-            const x = hzToX(hz, plot);
-            return <line key={`fm-${hz}`} x1={x} y1={plot.top} x2={x} y2={plotBottom} stroke="#161b24" strokeWidth="1" />;
-          })}
-          {GAIN_LINES.map((db) => {
-            const y = dbToY(db, plot);
-            return <line key={`gl-${db}`} x1={plot.left} y1={y} x2={plotRight} y2={y} stroke={db === 0 ? '#3a4252' : '#1a202b'} strokeWidth="1" />;
-          })}
-          {FREQ_LABELS.map((hz) => {
-            const x = hzToX(hz, plot);
-            const major = hz === 100 || hz === 1000 || hz === 10000;
-            return (
-              <g key={`f-${hz}`}>
-                <line x1={x} y1={plot.top} x2={x} y2={plotBottom} stroke={major ? '#283041' : '#1d2330'} strokeWidth="1" />
-                <text x={x} y={plotBottom + 13} textAnchor="middle" fill="#64748b" fontSize="9" className="num">
-                  {hz >= 1000 ? `${hz / 1000}k` : hz}
-                </text>
-              </g>
-            );
-          })}
-          {GAIN_LABELS.map((db) => (
-            <text key={`gt-${db}`} x={plot.left - 5} y={dbToY(db, plot) + 3} textAnchor="end" fill={db === 0 ? '#cbd5e1' : '#64748b'} fontSize="9" className="num">
-              {db > 0 ? `+${db}` : db}
-            </text>
-          ))}
-          <path d={`${curve} L ${plotRight},${zeroY} L ${plot.left},${zeroY} Z`} fill="rgba(56,189,248,0.10)" stroke="none" />
-          <path d={curve} fill="none" stroke="#38bdf8" strokeWidth="1.75" style={{ filter: 'drop-shadow(0 0 3px rgba(56,189,248,0.55))' }} />
-          {bands.map((band, index) => {
-            const cx = hzToX(band.frequencyHz, plot);
-            const cy = dbToY(band.gainDb, plot);
-            const active = activeBand === index;
-            const color = band.enabled ? '#e5a00d' : '#64748b';
-            return (
-              <g key={index} data-testid={`eq-node-${index + 1}`}>
-                <circle cx={cx} cy={cy} r="20" fill="transparent" />
-                <circle cx={cx} cy={cy} r="9" fill={active ? color : '#10141b'} stroke={color} strokeWidth="1.5" />
-                <text x={cx} y={cy + 3.5} textAnchor="middle" fill={active ? '#0b0d10' : color} fontSize="10" fontWeight="700">
-                  {index + 1}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      <div className="flex w-[260px] shrink-0 flex-col gap-1 overflow-y-auto">
-        {bands.map((band, index) => (
-          <div
-            key={index}
-            className={`flex items-center gap-2 rounded-hw border bg-card px-2 py-0.5 ${activeBand === index ? 'border-sel/70' : 'border-line'}`}
-            onPointerDown={() => setActiveBand(index)}
+    <Probe id="eq-graph">
+      <div className="flex h-full min-h-[150px] gap-2" data-testid="panel-eq">
+        <div className="min-w-0 flex-1 overflow-hidden rounded-hw border border-line bg-scope">
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${size.width} ${size.height}`}
+            preserveAspectRatio="none"
+            className="eq-graph touch-lock"
+            data-testid="eq-graph"
+            onPointerDown={onPointer}
+            onPointerMove={(event) => {
+              if (dragBand.current === null) return;
+              onPointer(event);
+            }}
+            onPointerUp={onPointer}
+            onPointerCancel={onPointer}
+            onWheel={onWheel}
           >
-            <span className={`num w-3 text-[11px] font-bold ${band.enabled ? 'text-sel' : 'text-faint'}`}>{index + 1}</span>
-            <div className="num w-[52px] shrink-0 text-[10px] leading-[13px] text-ink">
-              <p>{formatHz(band.frequencyHz)}Hz</p>
-              <p className="text-dim">
-                {band.gainDb > 0 ? '+' : ''}
-                {band.gainDb.toFixed(1)}dB
-              </p>
+            {FREQ_MINOR.map((hz) => {
+              const x = hzToX(hz, plot);
+              return <line key={`fm-${hz}`} x1={x} y1={plot.top} x2={x} y2={plotBottom} stroke="#161b24" strokeWidth="1" />;
+            })}
+            {GAIN_LINES.map((db) => {
+              const y = dbToY(db, plot);
+              return <line key={`gl-${db}`} x1={plot.left} y1={y} x2={plotRight} y2={y} stroke={db === 0 ? '#3a4252' : '#1a202b'} strokeWidth="1" />;
+            })}
+            {FREQ_LABELS.map((hz) => {
+              const x = hzToX(hz, plot);
+              const major = hz === 100 || hz === 1000 || hz === 10000;
+              return (
+                <g key={`f-${hz}`}>
+                  <line x1={x} y1={plot.top} x2={x} y2={plotBottom} stroke={major ? '#283041' : '#1d2330'} strokeWidth="1" />
+                  <text x={x} y={plotBottom + 13} textAnchor="middle" fill="#64748b" fontSize="9" className="num">
+                    {hz >= 1000 ? `${hz / 1000}k` : hz}
+                  </text>
+                </g>
+              );
+            })}
+            {GAIN_LABELS.map((db) => (
+              <text key={`gt-${db}`} x={plot.left - 5} y={dbToY(db, plot) + 3} textAnchor="end" fill={db === 0 ? '#cbd5e1' : '#64748b'} fontSize="9" className="num">
+                {db > 0 ? `+${db}` : db}
+              </text>
+            ))}
+            <path d={`${curve} L ${plotRight},${zeroY} L ${plot.left},${zeroY} Z`} fill="rgba(56,189,248,0.10)" stroke="none" />
+            <path d={curve} fill="none" stroke="#38bdf8" strokeWidth="1.75" style={{ filter: 'drop-shadow(0 0 3px rgba(56,189,248,0.55))' }} />
+            {bands.map((band, index) => {
+              const cx = hzToX(band.frequencyHz, plot);
+              const cy = dbToY(band.gainDb, plot);
+              const active = activeBand === index;
+              const color = band.enabled ? '#e5a00d' : '#64748b';
+              return (
+                <g key={index} data-testid={`eq-node-${index + 1}`}>
+                  <circle cx={cx} cy={cy} r="20" fill="transparent" />
+                  <circle cx={cx} cy={cy} r="9" fill={active ? color : '#10141b'} stroke={color} strokeWidth="1.5" />
+                  <text x={cx} y={cy + 3.5} textAnchor="middle" fill={active ? '#0b0d10' : color} fontSize="10" fontWeight="700">
+                    {index + 1}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+        <div className="flex w-[260px] shrink-0 flex-col gap-1 overflow-y-auto">
+          {bands.map((band, index) => (
+            <div
+              key={index}
+              className={`flex items-center gap-2 rounded-hw border bg-card px-2 py-0.5 ${activeBand === index ? 'border-sel/70' : 'border-line'}`}
+              onPointerDown={() => setActiveBand(index)}
+            >
+              <span className={`num w-3 text-[11px] font-bold ${band.enabled ? 'text-sel' : 'text-faint'}`}>{index + 1}</span>
+              <div className="num w-[52px] shrink-0 text-[10px] leading-[13px] text-ink">
+                <p>{formatHz(band.frequencyHz)}Hz</p>
+                <p className="text-dim">
+                  {band.gainDb > 0 ? '+' : ''}
+                  {band.gainDb.toFixed(1)}dB
+                </p>
+              </div>
+              <span className="label-xs">Q</span>
+              <ProSlider
+                className="min-w-0 flex-1"
+                label="Q"
+                testId={`eq-q-${index + 1}`}
+                inline
+                min={EQ_MIN_Q}
+                max={EQ_MAX_Q}
+                step={0.1}
+                scale="log"
+                value={band.q}
+                format={(value) => value.toFixed(1)}
+                guardKey={detailKey(channel.channelId, { kind: 'eq', band: index, field: 'q' })}
+                onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'eq', band: index, field: 'q' }, value)}
+              />
             </div>
-            <span className="label-xs">Q</span>
-            <ProSlider
-              className="min-w-0 flex-1"
-              label="Q"
-              testId={`eq-q-${index + 1}`}
-              inline
-              min={EQ_MIN_Q}
-              max={EQ_MAX_Q}
-              step={0.1}
-              scale="log"
-              value={band.q}
-              format={(value) => value.toFixed(1)}
-              onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'eq', band: index, field: 'q' }, value)}
-            />
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
-    </div>
+    </Probe>
   );
+}, sameEqInput);
+
+function sameEqInput(
+  prev: { channel: ChannelState; send: (payload: unknown) => void },
+  next: { channel: ChannelState; send: (payload: unknown) => void },
+): boolean {
+  return prev.send === next.send && prev.channel.channelId === next.channel.channelId && prev.channel.eq === next.channel.eq;
 }
 
-function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
+const DynamicsPanel = memo(function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
   const gate = channel.gate ?? { enabled: false, thresholdDb: -40, rangeDb: 20 };
   return (
     <div className="grid grid-cols-2 gap-2" data-testid="panel-dynamics">
@@ -422,6 +467,7 @@ function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payloa
             step={0.5}
             value={channel.compressor.thresholdDb}
             format={dbText}
+            guardKey={detailKey(channel.channelId, { kind: 'comp', field: 'thresholdDb' })}
             onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'comp', field: 'thresholdDb' }, value)}
           />
           <ProSlider
@@ -433,6 +479,7 @@ function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payloa
             scale="log"
             value={channel.compressor.ratio}
             format={(value) => `${value.toFixed(1)}:1`}
+            guardKey={detailKey(channel.channelId, { kind: 'comp', field: 'ratio' })}
             onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'comp', field: 'ratio' }, value)}
           />
         </div>
@@ -459,6 +506,7 @@ function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payloa
             step={0.5}
             value={gate.thresholdDb}
             format={dbText}
+            guardKey={detailKey(channel.channelId, { kind: 'gate', field: 'thresholdDb' })}
             onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'gate', field: 'thresholdDb' }, value)}
           />
           <ProSlider
@@ -469,15 +517,16 @@ function DynamicsPanel({ channel, send }: { channel: ChannelState; send: (payloa
             step={0.5}
             value={gate.rangeDb}
             format={dbText}
+            guardKey={detailKey(channel.channelId, { kind: 'gate', field: 'rangeDb' })}
             onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'gate', field: 'rangeDb' }, value)}
           />
         </div>
       </div>
     </div>
   );
-}
+});
 
-function SendsPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
+const SendsPanel = memo(function SendsPanel({ channel, send }: { channel: ChannelState; send: (payload: unknown) => void }) {
   return (
     <div className="grid grid-cols-3 gap-x-4 gap-y-2 p-1" data-testid="panel-sends">
       {channel.sends.map((item) => {
@@ -495,6 +544,7 @@ function SendsPanel({ channel, send }: { channel: ChannelState; send: (payload: 
             resetValue={0}
             value={item.levelDb}
             format={dbText}
+            guardKey={detailKey(channel.channelId, { kind: 'send', busIndex: item.busIndex, field: 'levelDb' })}
             onCommit={(value) => sendDetail(send, channel.channelId, { kind: 'send', busIndex: item.busIndex, field: 'levelDb' }, value)}
           />
         );
@@ -502,58 +552,87 @@ function SendsPanel({ channel, send }: { channel: ChannelState; send: (payload: 
       {channel.sends.length === 0 ? <p className="text-xs text-faint">SEND 없음</p> : null}
     </div>
   );
-}
+});
 
-function MixerStrip({
+/** 뱅크 채널 스트립. 자기 채널 값·선택 여부가 바뀔 때만 다시 그립니다. 미터는 스스로 움직입니다 */
+const MixerStrip = memo(function MixerStrip({
   channel,
-  meter,
   selected,
-  onSelect,
-  onFader,
-  onMute,
+  send,
+  onUi,
 }: {
   channel: ChannelState;
-  meter: number;
   selected: boolean;
-  onSelect: () => void;
-  onFader: (value: number) => void;
-  onMute: () => void;
+  send: (payload: unknown) => void;
+  onUi: (patch: Partial<DetailUiState>) => void;
 }) {
-  const slider = useSliderValue(channel.faderDb, onFader);
+  const channelId = channel.channelId;
+  const onFader = useCallback(
+    (value: number) => send({ type: 'UI_SET_PARAM', channelId, param: 'faderDb', value }),
+    [channelId, send],
+  );
+  const slider = useSliderValue(channel.faderDb, onFader, paramKey(channelId, 'faderDb'));
 
   return (
-    <article data-testid={`strip-${channel.channelId}`} className={`strip min-w-0 ${selected ? 'is-selected' : ''}`}>
-      <div className="px-1.5 pt-1.5">
-        <div className="flex items-baseline justify-between gap-1">
-          <span className="num text-[10px] font-bold text-faint">{channelNumber(channel.channelId)}</span>
-          <span className="min-w-0 truncate text-[12px] font-bold text-ink">{channel.name}</span>
+    <Probe id={`bank-strip-${channelId}`}>
+      <article data-testid={`strip-${channelId}`} className={`strip min-w-0 ${selected ? 'is-selected' : ''}`}>
+        <div className="px-1.5 pt-1.5">
+          <div className="flex items-baseline justify-between gap-1">
+            <span className="num text-[10px] font-bold text-faint">{channelNumber(channelId)}</span>
+            <span className="min-w-0 truncate text-[12px] font-bold text-ink">{channel.name}</span>
+          </div>
+          <div className="scribble mt-1" style={{ background: roleColor(channel.role) }} />
         </div>
-        <div className="scribble mt-1" style={{ background: roleColor(channel.role) }} />
-      </div>
-      <div className="flex min-h-0 flex-1 justify-center gap-1 px-1 py-1.5">
-        <LedMeter db={meter} testId={`meter-${channel.channelId}`} />
-        <ProFader
-          value={slider.shown}
-          onChange={slider.change}
-          onEnd={slider.end}
-          label={`${channel.name} 페이더`}
-          testId={`detail-fader-${channel.channelId}`}
-        />
-      </div>
-      <div className="flex flex-col gap-1 px-1.5 pb-1.5">
-        <p className="num rounded-[3px] border border-line bg-base py-0.5 text-center text-[11px] text-ink" data-testid={`detail-fader-db-${channel.channelId}`}>
-          {formatDb(slider.shown)}
-        </p>
-        <div className="grid grid-cols-2 gap-1">
-          <button type="button" data-testid={`detail-mute-${channel.channelId}`} aria-pressed={channel.mute} onClick={onMute} className="hw-btn is-sm led-red px-0">
-            MUTE
-          </button>
-          <button type="button" data-testid={`detail-sel-${channel.channelId}`} aria-pressed={selected} onClick={onSelect} className="hw-btn is-sm px-0">
-            SEL
-          </button>
+        <div className="flex min-h-0 flex-1 justify-center gap-1 px-1 py-1.5">
+          <LedMeter meterKey={channelId} testId={`meter-${channelId}`} />
+          <ProFader
+            value={slider.shown}
+            onChange={slider.change}
+            onEnd={slider.end}
+            label={`${channel.name} 페이더`}
+            testId={`detail-fader-${channelId}`}
+          />
         </div>
-      </div>
-    </article>
+        <div className="flex flex-col gap-1 px-1.5 pb-1.5">
+          <p className="num rounded-[3px] border border-line bg-base py-0.5 text-center text-[11px] text-ink" data-testid={`detail-fader-db-${channelId}`}>
+            {formatDb(slider.shown)}
+          </p>
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              data-testid={`detail-mute-${channelId}`}
+              aria-pressed={channel.mute}
+              onClick={() => send({ type: 'UI_SET_PARAM', channelId, param: 'mute', value: !channel.mute })}
+              className="hw-btn is-sm led-red px-0"
+            >
+              MUTE
+            </button>
+            <button
+              type="button"
+              data-testid={`detail-sel-${channelId}`}
+              aria-pressed={selected}
+              onClick={() => onUi({ selectedId: channelId })}
+              className="hw-btn is-sm px-0"
+            >
+              SEL
+            </button>
+          </div>
+        </div>
+      </article>
+    </Probe>
+  );
+}, sameMixerStrip);
+
+/** 뱅크 띠는 이름·역할·페이더·음소거만 보여 주므로, EQ·센드 같은 다른 값이 바뀌어도 다시 그리지 않습니다 */
+function sameMixerStrip(
+  a: { channel: ChannelState; selected: boolean; send: unknown; onUi: unknown },
+  b: { channel: ChannelState; selected: boolean; send: unknown; onUi: unknown },
+): boolean {
+  return (
+    a.selected === b.selected &&
+    a.send === b.send &&
+    a.onUi === b.onUi &&
+    sameChannelFields(a.channel, b.channel, ['channelId', 'name', 'role', 'faderDb', 'mute'])
   );
 }
 

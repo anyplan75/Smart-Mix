@@ -4,6 +4,8 @@
  *
  * 엔진에 붙고, 끊기면 2초마다 다시 붙습니다.
  * 단추를 누르면 엔진 답을 기다리지 않고 화면부터 바로 바꿉니다(엔진 답이 오면 그 값으로 맞춥니다).
+ * 처음 붙을 때만 전체 상태(UI_STATE)를 받고, 그다음은 바뀐 것만(CHANNEL_PATCH) 받습니다.
+ * 레벨 미터(UI_METERS)는 React 상태에 넣지 않고 미터 저장소(meterStore)로 바로 보냅니다.
  * 연결이 끊긴 동안 고친 설정(역할 표·스타일·인이어·조명 규칙)은 모아 두었다가 다시 붙으면 보냅니다.
  */
 
@@ -12,6 +14,7 @@ import type { ConsoleState } from '@console-ai-hub/shared';
 import {
   RECONNECT_MS,
   engineSocketUrl,
+  type UiChannelPatchMessage,
   type UiInboundMessage,
   type UiLogEntry,
   type UiMeterMessage,
@@ -22,6 +25,8 @@ import {
   type UiLightSyncState,
   type UiIemBus,
 } from './protocol.js';
+import { applyChannelPatch, mergeFullState, optimisticChannel } from './channelPatch.js';
+import { clearMeters, setMeters } from './meterStore.js';
 
 export interface EngineViewState {
   connected: boolean;
@@ -37,7 +42,6 @@ export interface EngineViewState {
   intercomWsUrl: string;
   styles: UiStyleCard[];
   logs: UiLogEntry[];
-  meters: Record<string, number>;
   lastSummary: string;
   lastEngineUsed: 'CLOUD_AI' | 'OFFLINE_RULE' | '';
   afs2Enabled: boolean;
@@ -68,7 +72,6 @@ const emptyState: EngineViewState = {
   intercomWsUrl: '',
   styles: [],
   logs: [],
-  meters: {},
   lastSummary: '',
   lastEngineUsed: '',
   afs2Enabled: false,
@@ -153,7 +156,7 @@ export function useEngineSocket(): {
           queuedCount: 0,
           ...(queued.length > 0 ? { lastSummary: `모아 둔 변경 ${queued.length}개를 엔진에 보냈습니다` } : {}),
         }));
-        socket.send(JSON.stringify({ type: 'UI_REQUEST_STATE' }));
+        // 전체 상태는 엔진이 접속하자마자 한 번 보냅니다. 따로 달라고 하지 않습니다
       });
 
       socket.addEventListener('message', (event) => {
@@ -164,7 +167,7 @@ export function useEngineSocket(): {
           setView((prev) => ({
             ...prev,
             connected: true,
-            consoleState: stateMsg.state,
+            consoleState: mergeFullState(prev.consoleState, stateMsg.state),
             liveLock: stateMsg.liveLock,
             lastSnapshotId: stateMsg.lastSnapshotId,
             currentStyleId: stateMsg.currentStyleId,
@@ -186,9 +189,23 @@ export function useEngineSocket(): {
           }));
           return;
         }
+        if (message.type === 'CHANNEL_PATCH') {
+          const patch = message as UiChannelPatchMessage;
+          setView((prev) => {
+            const consoleState = applyChannelPatch(prev.consoleState, patch);
+            return { ...prev, ...(patch.fields ?? {}), consoleState };
+          });
+          return;
+        }
         if (message.type === 'UI_METERS') {
-          const meters = (message as UiMeterMessage).meters;
-          setView((prev) => ({ ...prev, meters }));
+          const meterMessage = message as UiMeterMessage;
+          if (meterMessage.full) clearMeters();
+          setMeters(meterMessage.meters);
+          if (meterMessage.light) {
+            const light: Record<string, number> = {};
+            for (const [ruleId, level] of Object.entries(meterMessage.light)) light[`light:${ruleId}`] = level;
+            setMeters(light);
+          }
           return;
         }
         if (message.type === 'UI_LIGHT_STATE') {
@@ -321,20 +338,14 @@ function applyOptimistic(prev: EngineViewState, payload: unknown): EngineViewSta
       };
     case 'UI_SET_STYLE':
       return { ...prev, currentStyleId: String(message.styleId) };
-    case 'UI_SET_PARAM': {
-      const state = prev.consoleState;
-      const channelId = String(message.channelId);
-      const channel = state?.channels[channelId];
-      const param = String(message.param);
-      if (!state || !channel || !['faderDb', 'mute', 'gainDb', 'hpfHz'].includes(param)) return prev;
-      return {
-        ...prev,
-        consoleState: {
-          ...state,
-          channels: { ...state.channels, [channelId]: { ...channel, [param]: message.value } },
-        },
-      };
+    case 'UI_SET_PARAM':
+    case 'UI_SET_DETAIL':
+    case 'UI_SET_RECALL_SAFE': {
+      const consoleState = optimisticChannel(prev.consoleState, message);
+      return consoleState ? { ...prev, consoleState } : prev;
     }
+    case 'UI_SET_AFS2':
+      return { ...prev, afs2Enabled: Boolean(message.enabled) };
     case 'UI_IEM_SAVE': {
       const patch = (message.bus ?? {}) as Partial<UiIemBus> & { busId?: string };
       return {

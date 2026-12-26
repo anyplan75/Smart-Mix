@@ -6,10 +6,13 @@
  * 단추는 화면 표시만 바꾸지 않고, 엔진의 실제 상태를 바꿉니다.
  */
 
-import type { UiLightRule } from '../protocol.js';
+import { memo } from 'react';
+import type { UiLightRule, UiLightSyncState } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { CloseIcon, GearIcon } from './icons.js';
 import { ProSlider } from './ProSlider.js';
+import { LedMeter } from './LedMeter.js';
+import { Probe } from './Probe.js';
 
 interface LightProps {
   view: EngineViewState;
@@ -22,49 +25,50 @@ const MUSIC_LABEL: Record<string, string> = {
   OFF: '꺼짐',
 };
 
-/** 툴바 오른쪽: LIGHT SYNC [ON/OFF] + BPM·음악 상태 칩 + [설정] */
-export function LightToolbar({
-  view,
+/** 툴바 오른쪽: LIGHT SYNC [ON/OFF] + BPM·음악 상태 칩 + [설정]. 조명 상태가 바뀔 때만 다시 그립니다 */
+export const LightToolbar = memo(function LightToolbar({
+  light,
   onToggle,
   onOpenSettings,
 }: {
-  view: EngineViewState;
+  light: UiLightSyncState;
   onToggle: () => void;
   onOpenSettings: () => void;
 }) {
-  const light = view.lightSync;
   const musicLabel = MUSIC_LABEL[light.musicState] ?? light.musicState;
   return (
-    <div className="flex items-center gap-1.5" data-testid="light-toolbar">
-      <span className="label-xs">LIGHT SYNC</span>
-      <button
-        type="button"
-        data-testid="light-sync-switch"
-        aria-pressed={light.enabled}
-        onClick={onToggle}
-        className="hw-btn led-steel min-w-[60px]"
-      >
-        <span className={`led ${light.enabled ? 'is-ok' : ''}`} />
-        {light.enabled ? 'ON' : 'OFF'}
-      </button>
-      <span data-testid="light-bpm-badge" className="chip is-steel min-w-[64px] justify-center">
-        BPM {light.bpm > 0 ? Math.round(light.bpm) : '—'}
-      </span>
-      <span
-        data-testid="light-music-state-badge"
-        data-state={light.musicState}
-        title={light.musicReason}
-        className={`chip ${light.musicState === 'PLAYING' ? 'is-ok' : light.musicState === 'TALK_CALM' ? 'is-on' : ''}`}
-      >
-        {musicLabel}
-      </span>
-      <button type="button" data-testid="light-settings-open" onClick={onOpenSettings} className="hw-btn" title="조명 설정">
-        <GearIcon />
-        설정
-      </button>
-    </div>
+    <Probe id="light-toolbar">
+      <div className="flex items-center gap-1.5" data-testid="light-toolbar">
+        <span className="label-xs">LIGHT SYNC</span>
+        <button
+          type="button"
+          data-testid="light-sync-switch"
+          aria-pressed={light.enabled}
+          onClick={onToggle}
+          className="hw-btn led-steel min-w-[60px]"
+        >
+          <span className={`led ${light.enabled ? 'is-ok' : ''}`} />
+          {light.enabled ? 'ON' : 'OFF'}
+        </button>
+        <span data-testid="light-bpm-badge" className="chip is-steel min-w-[64px] justify-center">
+          BPM {light.bpm > 0 ? Math.round(light.bpm) : '—'}
+        </span>
+        <span
+          data-testid="light-music-state-badge"
+          data-state={light.musicState}
+          title={light.musicReason}
+          className={`chip ${light.musicState === 'PLAYING' ? 'is-ok' : light.musicState === 'TALK_CALM' ? 'is-on' : ''}`}
+        >
+          {musicLabel}
+        </span>
+        <button type="button" data-testid="light-settings-open" onClick={onOpenSettings} className="hw-btn" title="조명 설정">
+          <GearIcon />
+          설정
+        </button>
+      </div>
+    </Probe>
   );
-}
+});
 
 /** 오른쪽에서 나오는 서랍: 입력 장치, 킥·건반·후렴 감도, 조명 접속 상태 */
 export function LightSettingsDrawer({ view, send, onClose }: LightProps & { onClose: () => void }) {
@@ -128,20 +132,11 @@ export function LightSettingsDrawer({ view, send, onClose }: LightProps & { onCl
 }
 
 function LightRuleRow({ rule, send }: { rule: UiLightRule; send: (payload: unknown) => void }) {
-  const level = Math.max(0, Math.min(1, rule.level));
   return (
     <article className="rounded-hw border border-line bg-card px-2.5 py-2">
       <div className="flex items-center gap-2">
         <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">{rule.name}</p>
-        <div
-          className="led-meter is-horizontal w-20"
-          data-testid={`light-rule-${rule.id}-led`}
-          data-level={rule.level.toFixed(3)}
-        >
-          <div className="led-dim" />
-          <div className="led-lit" style={{ clipPath: `inset(0 ${((1 - level) * 100).toFixed(1)}% 0 0)` }} />
-          <div className="led-gaps" />
-        </div>
+        <LedMeter meterKey={`light:${rule.id}`} unit="ratio" vertical={false} className="w-20" testId={`light-rule-${rule.id}-led`} />
         <button
           type="button"
           data-testid={`light-rule-${rule.id}-toggle`}

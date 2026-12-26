@@ -83,7 +83,7 @@ import { LightSyncLoop } from './audio/light-sync-loop.js';
 import { LightSyncRuntime } from './audio/light-sync-runtime.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
-import type { ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
+import type { ChannelState, ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
 import {
   buildIemGuideCards,
   buildIemUrl,
@@ -120,6 +120,7 @@ import { MockSiPerformer } from './simulator/mock-si-performer.js';
 import { HiqnetIemRoute } from './server/iem-control.js';
 import { UiRuntime } from './server/ui-runtime.js';
 import { UiWsServer } from './server/ui-ws.js';
+import { baselineOf, diffMeters, diffUiState } from './server/ui-state-diff.js';
 import { startHttp } from './server/static-host.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { planIemPresetApply, type IemPersonalPreset } from '@console-ai-hub/shared';
@@ -2168,11 +2169,16 @@ async function openWsInbox(url: string) {
     }
     throw new Error(`${type} 응답이 없습니다`);
   };
-  return { waitFor, clear: () => inbox.splice(0, inbox.length), close: () => socket.close() };
+  return {
+    waitFor,
+    count: (type: string) => inbox.filter((message) => message.type === type).length,
+    clear: () => inbox.splice(0, inbox.length),
+    close: () => socket.close(),
+  };
 }
 
 describe('폰 센드 → 감독 화면', () => {
-  it('연주자 폰에서 센드·음소거를 바꾸면 감독 화면 UI_STATE도 1초 안에 같은 값이 된다', async () => {
+  it('연주자 폰에서 센드·음소거를 바꾸면 감독 화면에도 1초 안에 그 채널 센드만 차분(CHANNEL_PATCH)으로 온다', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-echo-'));
     const keys = ['SMART_MIX_DATA', 'SMART_MIX_IEM_STORE'];
     const previous = keys.map((key) => process.env[key]);
@@ -2187,8 +2193,8 @@ describe('폰 센드 → 감독 화면', () => {
     iemWs.attachHttp(http);
     const sockets: Array<{ close(): void }> = [];
     const sendOf = (message: Record<string, unknown>, channelId: string) => {
-      const state = message.state as ConsoleState;
-      return state.channels[channelId]?.sends.find((send) => send.busIndex === 0);
+      const channels = message.channels as Record<string, Partial<ChannelState>> | undefined;
+      return channels?.[channelId]?.sends?.find((send) => send.busIndex === 0);
     };
     try {
       await mock.start();
@@ -2213,15 +2219,18 @@ describe('폰 센드 → 감독 화면', () => {
 
       const started = Date.now();
       phone.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -12 });
-      await director.waitFor(
-        'UI_STATE',
+      const patch = await director.waitFor(
+        'CHANNEL_PATCH',
         (message) => Math.abs((sendOf(message, 'ch01')?.levelDb ?? 99) - -12) < 0.3,
         1000,
       );
       assert.ok(Date.now() - started < 1000);
+      const changed = (patch.channels ?? {}) as Record<string, Partial<ChannelState>>;
+      assert.deepEqual(Object.keys(changed.ch01 ?? {}), ['sends']);
+      assert.equal(patch.state, undefined);
 
       phone.send({ type: 'IEM_SET_SEND_MUTE', channelId: 'ch02', muted: true });
-      await director.waitFor('UI_STATE', (message) => sendOf(message, 'ch02')?.muted === true, 1000);
+      await director.waitFor('CHANNEL_PATCH', (message) => sendOf(message, 'ch02')?.muted === true, 1000);
     } finally {
       for (const socket of sockets) socket.close();
       await ui.stop();
@@ -2358,6 +2367,86 @@ describe('엔진 종료와 포트', () => {
     } finally {
       for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('화면 차분 패치와 미터', () => {
+  const message = (state: ConsoleState, extra: Record<string, unknown> = {}) => ({
+    type: 'UI_STATE' as const,
+    state,
+    liveLock: false,
+    logs: [] as unknown[],
+    ...extra,
+  });
+
+  it('바뀐 채널의 바뀐 값만 담고, 바뀐 게 없으면 보내지 않는다', () => {
+    const before = createDefaultConsoleState('XR16');
+    const base = baselineOf(message(before));
+    const same = diffUiState(base, message(structuredClone(before)));
+    assert.equal(same.patch, null);
+
+    const after = structuredClone(before);
+    const ch01 = after.channels.ch01;
+    assert.ok(ch01);
+    ch01.faderDb = -7;
+    const { patch, baseline } = diffUiState(base, message(after, { liveLock: true }));
+    assert.deepEqual(patch?.channels, { ch01: { faderDb: -7 } });
+    assert.deepEqual(patch?.fields, { liveLock: true });
+    assert.equal(patch?.console, undefined);
+    assert.equal(diffUiState(baseline, message(after, { liveLock: true })).patch, null);
+  });
+
+  it('다시 읽기 실패로 되돌릴 채널(forced)은 값이 같아도 전체를 담는다', () => {
+    const state = createDefaultConsoleState('XR16');
+    const base = baselineOf(message(state));
+    const { patch } = diffUiState(base, message(state), ['ch03']);
+    assert.deepEqual(patch?.forced, ['ch03']);
+    assert.equal(patch?.channels?.ch03?.channelId, 'ch03');
+    assert.equal(typeof patch?.channels?.ch03?.faderDb, 'number');
+  });
+
+  it('미터는 0.5 dB로 줄이고 달라진 채널만 보낸다', () => {
+    const last = new Map<string, number>();
+    assert.deepEqual(diffMeters(last, { ch01: -12.26, ch02: -40 }), { ch01: -12.5, ch02: -40 });
+    assert.deepEqual(diffMeters(last, { ch01: -12.4, ch02: -39.1 }), { ch02: -39 });
+    assert.deepEqual(diffMeters(last, { ch01: -12.4, ch02: -39.1 }), {});
+  });
+
+  it('화면 소켓은 처음만 전체 상태, 페이더 변경은 CHANNEL_PATCH, 실패는 forced로 되돌린다', async () => {
+    const mock = new MockXr16({ port: 11052 });
+    const engine = new Stage1Engine({ adapter: new Xr16Adapter({ port: 11052, timeoutMs: 1500 }) });
+    const ui = new UiWsServer({ engine, host: '127.0.0.1', port: 19182 });
+    const sockets: Array<{ close(): void }> = [];
+    try {
+      await mock.start();
+      await engine.start();
+      await ui.start();
+      const screen = await openWsInbox('ws://127.0.0.1:19182');
+      sockets.push(screen);
+      const first = await screen.waitFor('UI_STATE');
+      assert.ok((first.state as ConsoleState).channels.ch01);
+      const raw = new WebSocket('ws://127.0.0.1:19182');
+      await new Promise((resolve) => raw.once('open', resolve));
+      sockets.push(raw);
+      screen.clear();
+      raw.send(JSON.stringify({ type: 'UI_SET_PARAM', channelId: 'ch02', param: 'faderDb', value: -6 }));
+      const patch = await screen.waitFor('CHANNEL_PATCH', (item) => Boolean((item.channels as Record<string, unknown> | undefined)?.ch02));
+      const ch02 = (patch.channels as Record<string, Partial<ChannelState>>).ch02;
+      assert.ok(ch02 && Math.abs(Number(ch02.faderDb) - -6) < 0.3);
+      assert.equal((patch.channels as Record<string, unknown>).ch01, undefined);
+      await delay(200);
+      assert.equal(screen.count('UI_STATE'), 0);
+
+      await mock.stop();
+      raw.send(JSON.stringify({ type: 'UI_SET_PARAM', channelId: 'ch03', param: 'faderDb', value: -3 }));
+      const forced = await screen.waitFor('CHANNEL_PATCH', (item) => Array.isArray(item.forced), 6000);
+      assert.deepEqual(forced.forced, ['ch03']);
+    } finally {
+      for (const socket of sockets) socket.close();
+      await ui.stop();
+      await engine.stop();
+      await mock.stop();
     }
   });
 });
