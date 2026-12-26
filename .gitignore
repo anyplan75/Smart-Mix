@@ -29,3 +29,4 @@ macos/build/
 **/xcuserdata/
 **/*.xcuserstate
 DerivedData/
+__pycache__/
