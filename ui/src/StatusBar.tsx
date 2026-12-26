@@ -22,6 +22,12 @@ interface StatusBarProps {
   onUndo: () => void;
 }
 
+const TABS: Array<{ id: ScreenTab; testId: string; code: string; label: string }> = [
+  { id: 'simple', testId: 'tab-simple', code: 'LIVE', label: '현장' },
+  { id: 'expert', testId: 'tab-expert', code: 'DETAIL', label: '전문가' },
+  { id: 'setup', testId: 'tab-setup', code: 'SETUP', label: '설정' },
+];
+
 export function StatusBar({
   kindLabel,
   connected,
@@ -37,88 +43,50 @@ export function StatusBar({
   onUndo,
 }: StatusBarProps) {
   return (
-    <header className="z-20 flex h-14 shrink-0 items-center gap-3 border-b border-white/10 bg-[#181B22] px-3">
-      <div className="flex shrink-0 items-center gap-2">
-        <span
-          className={`inline-block h-3 w-3 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-500'}`}
-          title={connected ? '연결됨' : '연결 끊김'}
-        />
+    <header className="z-20 flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-3">
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <span className={`led ${connected ? 'is-ok' : 'is-alert'}`} title={connected ? '연결됨' : '연결 끊김'} />
         <div className="leading-tight">
-          <p className="text-sm font-semibold text-cyan-300">{kindLabel}</p>
-          <p className="text-xs text-slate-400" data-testid="status-connection">
-            {connected ? '엔진 연결됨' : '엔진 연결 끊김'}
-            {offlinePrep ? ' · 오프라인 준비' : ''}
-            {queuedCount > 0 ? ` · 보낼 변경 ${queuedCount}개` : ''}
+          <p className="text-[13px] font-semibold text-ink">{kindLabel}</p>
+          <p className="num text-[10px] text-dim" data-testid="status-connection">
+            {connected ? 'ENGINE OK' : 'ENGINE OFF'}
+            {offlinePrep ? ' · 오프라인' : ''}
+            {queuedCount > 0 ? ` · 대기 ${queuedCount}` : ''}
           </p>
         </div>
       </div>
 
-      <nav className="flex shrink-0 gap-1.5">
-        <TabButton testId="tab-simple" active={tab === 'simple'} onClick={() => onTab('simple')}>
-          현장 간편
-        </TabButton>
-        <TabButton testId="tab-expert" active={tab === 'expert'} onClick={() => onTab('expert')}>
-          전문가 세부
-        </TabButton>
-        <TabButton testId="tab-setup" active={tab === 'setup'} onClick={() => onTab('setup')}>
-          기기·역할 설정
-        </TabButton>
+      <nav className="seg shrink-0" role="tablist">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            data-testid={item.testId}
+            aria-selected={tab === item.id}
+            onClick={() => onTab(item.id)}
+            className="hw-btn led-steel min-w-[84px]"
+          >
+            <span className="text-[9px] tracking-widest opacity-70">{item.code}</span>
+            {item.label}
+          </button>
+        ))}
       </nav>
 
-      <p className="min-w-0 flex-1 truncate text-xs text-slate-400" data-testid="command-source" title={lastSummary}>
-        {lastSummary ? `최근 결과: ${lastSummary}` : ''}
-        {lastSummary && lastEngineUsed ? ` · ${lastEngineUsed === 'CLOUD_AI' ? '외부 인공지능' : '오프라인 규칙'}` : ''}
+      <p className="min-w-0 flex-1 truncate text-[11px] text-dim" data-testid="command-source" title={lastSummary}>
+        {lastSummary ? `▸ ${lastSummary}` : ''}
+        {lastSummary && lastEngineUsed ? ` · ${lastEngineUsed === 'CLOUD_AI' ? 'AI' : '규칙'}` : ''}
       </p>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          data-testid="live-lock-toggle"
-          aria-pressed={liveLock}
-          onClick={onToggleLock}
-          className={`rounded-md px-3 text-sm font-semibold ${
-            liveLock ? 'bg-amber-400 text-black' : 'bg-[#0F1115] text-amber-300'
-          }`}
-        >
-          {liveLock ? '공연 중 잠금 켜짐' : '공연 중 잠금'}
+        <button type="button" data-testid="live-lock-toggle" aria-pressed={liveLock} onClick={onToggleLock} className="hw-btn">
+          <span className={`led ${liveLock ? 'is-warn' : ''}`} />
+          공연 잠금
         </button>
-        <button
-          type="button"
-          data-testid="undo-1s"
-          onClick={onUndo}
-          disabled={!canUndo}
-          className={`rounded-md px-3 text-sm font-semibold ${
-            canUndo ? 'bg-cyan-400 text-black' : 'bg-slate-700 text-slate-400'
-          }`}
-        >
-          1초 되돌리기
+        <button type="button" data-testid="undo-1s" onClick={onUndo} disabled={!canUndo} className={`hw-btn ${canUndo ? 'is-primary' : ''}`}>
+          UNDO 1s
         </button>
       </div>
     </header>
-  );
-}
-
-function TabButton({
-  active,
-  onClick,
-  children,
-  testId,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: string;
-  testId: string;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      className={`rounded-md px-3 text-sm ${
-        active ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#0F1115] text-slate-200'
-      }`}
-    >
-      {children}
-    </button>
   );
 }

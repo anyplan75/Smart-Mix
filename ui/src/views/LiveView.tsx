@@ -2,19 +2,24 @@
  * Copyright (c) 2026 anyplan. All Rights Reserved.
  * Proprietary and confidential.
  *
- * 공연 중에 쓰는 현장 간편 화면입니다. 한 화면 안에서 스크롤 없이 씁니다.
- * - 위: 한 줄 툴바 (자동 되울림 모드·잡힌 필터 배지 / 조명 연동·BPM·음악 상태·세부 설정)
- * - 아래: 세 칸 고정 (스타일 카드 약 22% / 역할 페이더 약 50% / 인터컴·AI 지시 약 28%)
+ * 공연 중에 쓰는 현장 화면입니다. 한 화면 안에서 스크롤 없이 씁니다.
+ * - 위: 44px 한 줄 바 (FEEDBACK 모드·필터 배지 / LIGHT SYNC·BPM·음악 상태·설정)
+ * - 아래: 세 칸 고정 (STYLES 220px / ROLE FADERS 남은 폭 / INTERCOM & AI 300px)
  * 공연 중 잠금이 켜져 있으면 위험한 단추는 확인 창을 띄운 뒤 실행합니다.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChannelState, ConsoleState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { StyleEditorModal } from './StyleEditorModal.js';
 import { LightSettingsDrawer, LightToolbar } from '../components/LightSyncPanel.js';
 import { useLockGuard } from '../components/LockGuard.js';
 import { useSliderValue } from '../components/useSliderValue.js';
+import { ProFader } from '../components/ProFader.js';
+import { LedMeter } from '../components/LedMeter.js';
+import { CloseIcon, LockIcon, PlusIcon } from '../components/icons.js';
+import { channelNumber, roleColor } from '../components/roleColor.js';
+import { formatDb, formatHz } from '../components/scale.js';
 
 interface LiveViewProps {
   view: EngineViewState;
@@ -22,33 +27,53 @@ interface LiveViewProps {
 }
 
 const FEEDBACK_MODES = [
-  { mode: 0, label: '끄기' },
-  { mode: 1, label: '사전 점검' },
-  { mode: 2, label: '행사 중 보호' },
+  { mode: 0, label: 'OFF' },
+  { mode: 1, label: '점검' },
+  { mode: 2, label: '보호' },
 ] as const;
+
+/** 기본 스타일의 짧은 태그. 직접 만든 스타일은 저장된 설명을 씁니다 */
+const STYLE_TAGS: Record<string, string> = {
+  worship: '보컬 전면 · 악기 정리',
+  sermon: '말씀 선명 · 악기 OFF',
+  prayer: '인도·건반 · 잔향 +',
+  video: '재생 ON · 무대 MIC OFF',
+};
+
+const STATUS_TAG: Record<string, { text: string; tone: string }> = {
+  APPLIED: { text: '실행', tone: 'text-meter-ok border-meter-ok' },
+  NEED_CONFIRM: { text: '확인 필요', tone: 'text-sel border-sel' },
+  FAILED: { text: '실패', tone: 'text-meter-clip border-alert' },
+  ANALYZING: { text: '해석 중', tone: 'text-steel border-steel' },
+  INFO: { text: '알림', tone: 'text-dim border-line-hi' },
+};
 
 export function LiveView({ view, send }: LiveViewProps) {
   const [draft, setDraft] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [lightOpen, setLightOpen] = useState(false);
+  const logRef = useRef<HTMLOListElement | null>(null);
   const { guard, modal } = useLockGuard(view.liveLock);
   const roleChannels = useMemo(() => pickRoleChannels(view.consoleState), [view.consoleState]);
 
+  useEffect(() => {
+    const list = logRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [view.logs]);
+
   const requestStyle = (styleId: string, name: string) => {
-    guard(`스타일을 「${name}」(으)로 바꾸면 여러 페이더가 천천히 움직입니다.`, (confirmed) =>
-      send({ type: 'UI_SET_STYLE', styleId, ...(confirmed ? { confirmed: true } : {}) }),
-    );
+    guard(`STYLE → ${name}`, (confirmed) => send({ type: 'UI_SET_STYLE', styleId, ...(confirmed ? { confirmed: true } : {}) }));
   };
 
   const requestFeedbackMode = (mode: 0 | 1 | 2, label: string) => {
     if (view.feedbackMode === mode) return;
-    guard(`자동 되울림 방지를 「${label}」(으)로 바꿉니다.`, () => send({ type: 'UI_SET_FEEDBACK_MODE', mode }));
+    guard(`FEEDBACK → ${label}`, () => send({ type: 'UI_SET_FEEDBACK_MODE', mode }));
   };
 
   const toggleLight = () => {
     const next = !view.lightSync.enabled;
-    guard(`오디오-조명 연동을 ${next ? '켭니다' : '끕니다'}.`, () => send({ type: 'UI_SET_LIGHT_SYNC', enabled: next }));
+    guard(`LIGHT SYNC → ${next ? 'ON' : 'OFF'}`, () => send({ type: 'UI_SET_LIGHT_SYNC', enabled: next }));
   };
 
   const sendIntercom = () => {
@@ -60,16 +85,14 @@ export function LiveView({ view, send }: LiveViewProps) {
 
   const fixedCount = view.feedbackFilters.filter((filter) => filter.kind === 'fixed').length;
   const liveCount = view.feedbackFilters.length - fixedCount;
+  const filterCount = view.feedbackFilters.length;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2" data-testid="live-view">
-      <div
-        className="flex h-14 shrink-0 items-center justify-between gap-3 overflow-x-auto rounded-xl bg-[#181B22] px-3"
-        data-testid="feedback-bar"
-      >
-        <div className="flex items-center gap-2">
-          <span className="whitespace-nowrap text-sm font-semibold text-red-300">자동 되울림</span>
-          <div className="flex overflow-hidden rounded-md ring-1 ring-white/10" role="group">
+      <div className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-3 panel px-2" data-testid="feedback-bar">
+        <div className="flex items-center gap-1.5">
+          <span className="label-xs">FEEDBACK</span>
+          <div className="seg" role="group">
             {FEEDBACK_MODES.map((item) => (
               <button
                 key={item.mode}
@@ -77,9 +100,7 @@ export function LiveView({ view, send }: LiveViewProps) {
                 data-testid={`feedback-mode-${item.mode}`}
                 aria-pressed={view.feedbackMode === item.mode}
                 onClick={() => requestFeedbackMode(item.mode, item.label)}
-                className={`whitespace-nowrap px-3 text-sm font-semibold ${
-                  view.feedbackMode === item.mode ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-200'
-                }`}
+                className={`hw-btn min-w-12 ${item.mode === 2 ? '' : 'led-steel'}`}
               >
                 {item.label}
               </button>
@@ -88,59 +109,108 @@ export function LiveView({ view, send }: LiveViewProps) {
           <button
             type="button"
             data-testid="feedback-filter-count"
-            onClick={() => setFiltersOpen(true)}
-            className={`whitespace-nowrap rounded-full px-3 text-sm font-semibold ${
-              view.feedbackFilters.length > 0 ? 'bg-red-500 text-white' : 'bg-[#0F1115] text-slate-300 ring-1 ring-white/10'
-            }`}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((open) => !open)}
+            className={`chip h-8 cursor-pointer ${filterCount > 0 ? 'is-alert' : ''}`}
           >
-            잡힌 필터 {view.feedbackFilters.length}개
+            <span className={`led ${filterCount > 0 ? 'is-alert' : ''}`} />
+            FILTER <span className="num">{filterCount}</span>
           </button>
+
+          {filtersOpen ? (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setFiltersOpen(false)} />
+              <div className="panel absolute left-2 top-[calc(100%+4px)] z-40 w-[400px] shadow-2xl shadow-black/60" data-testid="feedback-filter-popover">
+                <div className="panel-head">
+                  <span className="label-xs text-ink">FEEDBACK FILTERS</span>
+                  <div className="flex items-center gap-1">
+                    <span className="chip">{view.feedbackPath === 'afs2' ? 'AFS2' : 'NOTCH'}</span>
+                    <span className="chip num">고정 {fixedCount}</span>
+                    <span className="chip num">실시간 {liveCount}</span>
+                    <button type="button" className="hw-btn is-sm" aria-label="닫기" onClick={() => setFiltersOpen(false)}>
+                      <CloseIcon />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex min-h-10 flex-wrap gap-1 p-2" data-testid="feedback-badges">
+                  {filterCount === 0 ? (
+                    <span className="text-[11px] text-faint">필터 없음</span>
+                  ) : (
+                    view.feedbackFilters.map((filter) => (
+                      <span key={`${filter.kind}-${filter.slot}-${filter.freqHz}`} className={`chip num ${filter.kind === 'fixed' ? 'is-on' : 'is-alert'}`}>
+                        {filter.kind === 'fixed' ? 'FIX' : 'LIVE'} {formatHz(filter.freqHz)}Hz {filter.gainDb}dB
+                      </span>
+                    ))
+                  )}
+                </div>
+                <div className="flex gap-1.5 border-t border-line p-2">
+                  <button type="button" data-testid="feedback-undo" className="hw-btn" onClick={() => send({ type: 'UI_UNDO_FILTER' })}>
+                    직전 취소
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="feedback-reset-live"
+                    className="hw-btn is-danger"
+                    onClick={() => guard('FEEDBACK → 실시간 필터 초기화', () => send({ type: 'UI_RESET_LIVE_FILTERS' }))}
+                  >
+                    실시간 초기화
+                  </button>
+                  {view.connectionTarget === 'MOCK_XR16' ? (
+                    <button
+                      type="button"
+                      data-testid="feedback-inject"
+                      className="hw-btn ml-auto"
+                      onClick={() => send({ type: 'UI_INJECT_FEEDBACK', freqHz: 2500, levelDb: -8 })}
+                    >
+                      가상 테스트
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
         <LightToolbar view={view} onToggle={toggleLight} onOpenSettings={() => setLightOpen(true)} />
       </div>
 
       <div className="live-grid min-h-0 flex-1">
-        <section className="flex min-h-0 flex-col rounded-xl bg-[#181B22] p-3" data-testid="live-styles">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="whitespace-nowrap text-base font-semibold text-cyan-300">지능형 스타일</h2>
-            <button
-              type="button"
-              data-testid="style-editor-open"
-              className="whitespace-nowrap rounded-md bg-[#0F1115] px-2.5 text-sm text-cyan-300 ring-1 ring-cyan-400/30"
-              onClick={() => setEditorOpen(true)}
-            >
-              + 스타일 편집
+        <section className="panel flex min-h-0 flex-col" data-testid="live-styles">
+          <div className="panel-head">
+            <span className="label-xs">STYLES</span>
+            <button type="button" data-testid="style-editor-open" className="hw-btn is-sm" onClick={() => setEditorOpen(true)}>
+              <PlusIcon /> 편집
             </button>
           </div>
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-            {view.styles.map((style) => (
-              <button
-                key={style.id}
-                type="button"
-                data-testid={`style-card-${style.id}`}
-                aria-pressed={view.currentStyleId === style.id}
-                onClick={() => requestStyle(style.id, style.name)}
-                className={`rounded-lg px-3 py-2.5 text-left ${
-                  view.currentStyleId === style.id ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-100'
-                }`}
-              >
-                <span className="block text-base font-semibold">{style.name}</span>
-                <span className="mt-0.5 block truncate text-xs opacity-80">{style.hint}</span>
-              </button>
-            ))}
-            {view.styles.length === 0 ? <p className="text-sm text-slate-400">스타일을 불러오는 중입니다.</p> : null}
+          <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
+            {view.styles.map((style) => {
+              const active = view.currentStyleId === style.id;
+              return (
+                <button
+                  key={style.id}
+                  type="button"
+                  data-testid={`style-card-${style.id}`}
+                  aria-pressed={active}
+                  onClick={() => requestStyle(style.id, style.name)}
+                  className="hw-btn is-lg relative w-full justify-start gap-2 overflow-hidden pl-3.5 text-left"
+                >
+                  <span className={`absolute inset-y-1.5 left-1 w-[3px] rounded-full ${active ? 'bg-sel shadow-[0_0_6px_rgba(229,160,13,0.8)]' : 'bg-line'}`} />
+                  <span className="shrink-0 text-[13px] font-bold">{style.name}</span>
+                  <span className="min-w-0 truncate text-[11px] font-medium text-dim">{STYLE_TAGS[style.id] ?? style.hint}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
-        <section className="flex min-h-0 flex-col rounded-xl bg-[#181B22] p-3" data-testid="live-faders">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-amber-300">역할 페이더</h2>
-            <p className="text-xs text-slate-400">역할이 정해진 채널만 보여 줍니다</p>
+        <section className="panel flex min-h-0 flex-col" data-testid="live-faders">
+          <div className="panel-head">
+            <span className="label-xs">ROLE FADERS</span>
+            <span className="chip num">{roleChannels.length} CH</span>
           </div>
           {roleChannels.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-400">역할이 있는 채널이 없습니다. [기기·역할 설정]에서 역할을 정해 주세요.</p>
+            <p className="p-3 text-xs text-faint">역할 지정 채널 없음 · 설정 탭</p>
           ) : (
-            <div className="mt-2 flex min-h-0 flex-1 gap-2 overflow-x-auto">
+            <div className="flex min-h-0 flex-1 gap-1.5 overflow-x-auto p-2">
               {roleChannels.map((channel) => (
                 <RoleFader
                   key={channel.channelId}
@@ -149,7 +219,7 @@ export function LiveView({ view, send }: LiveViewProps) {
                   onFader={(value) => send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'faderDb', value })}
                   onMute={() => {
                     const next = !channel.mute;
-                    guard(`${channel.role || channel.name} 채널을 ${next ? '음소거합니다' : '음소거 해제합니다'}.`, (confirmed) =>
+                    guard(`CH${channelNumber(channel.channelId)} ${channel.role || channel.name} → MUTE ${next ? 'ON' : 'OFF'}`, (confirmed) =>
                       send({
                         type: 'UI_SET_PARAM',
                         channelId: channel.channelId,
@@ -165,10 +235,37 @@ export function LiveView({ view, send }: LiveViewProps) {
           )}
         </section>
 
-        <section className="flex min-h-0 flex-col rounded-xl bg-[#181B22] p-3" data-testid="live-intercom">
-          <h2 className="text-base font-semibold text-red-300">스마트 인터컴 · AI 지시</h2>
-          <p className="mt-0.5 text-xs text-slate-400">[실행]은 바로 명령입니다. 인터컴 대화는 「콘솔아」·「음향」으로 시작해야 명령이 됩니다.</p>
-          <div className="mt-2 flex gap-2">
+        <section className="panel flex min-h-0 flex-col" data-testid="live-intercom">
+          <div className="panel-head">
+            <span className="label-xs">INTERCOM &amp; AI</span>
+            <span className="text-[10px] text-faint">「콘솔아」·「음향」</span>
+          </div>
+          <ol ref={logRef} className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto bg-scope py-1 text-[12px]" data-testid="intercom-log">
+            {view.logs.map((item) => {
+              const tag = item.status ? STATUS_TAG[item.status] : undefined;
+              return (
+                <li key={item.id} className={`px-2 py-1 ${item.pendingConfirm ? 'border-l-2 border-sel bg-sel/5' : 'border-l-2 border-transparent'}`}>
+                  <div className="flex items-center gap-1.5">
+                    <span className="num text-[10px] text-faint">{formatTime(item.timestamp)}</span>
+                    {tag ? <span className={`rounded-[3px] border px-1 text-[9px] font-semibold leading-[14px] ${tag.tone}`}>{tag.text}</span> : null}
+                  </div>
+                  <p className="mt-0.5 break-words leading-snug text-ink/90">{item.text}</p>
+                  {item.pendingConfirm && item.cmdId ? (
+                    <div className="mt-1 flex gap-1">
+                      <button type="button" className="hw-btn is-sm is-on" onClick={() => send({ type: 'UI_CONFIRM', cmdId: item.cmdId })}>
+                        승인
+                      </button>
+                      <button type="button" className="hw-btn is-sm" onClick={() => send({ type: 'UI_CANCEL', cmdId: item.cmdId })}>
+                        취소
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+            {view.logs.length === 0 ? <li className="px-2 py-1 text-[11px] text-faint">— 기록 없음</li> : null}
+          </ol>
+          <div className="flex shrink-0 gap-1.5 border-t border-line p-2">
             <input
               value={draft}
               data-testid="intercom-input"
@@ -176,118 +273,15 @@ export function LiveView({ view, send }: LiveViewProps) {
               onKeyDown={(event) => {
                 if (event.key === 'Enter') sendIntercom();
               }}
-              placeholder="예: 인도자 2데시벨 올려"
-              className="min-h-11 min-w-0 flex-1 rounded-md border border-white/10 bg-[#0F1115] px-3 text-sm"
+              placeholder="인도자 2dB 올려"
+              className="field h-8 flex-1"
             />
-            <button
-              type="button"
-              data-testid="intercom-send"
-              onClick={sendIntercom}
-              className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
-            >
+            <button type="button" data-testid="intercom-send" onClick={sendIntercom} className="hw-btn is-primary">
               실행
             </button>
           </div>
-          <ol className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto" data-testid="intercom-log">
-            {view.logs.map((item) => (
-              <li
-                key={item.id}
-                className={`rounded-md bg-[#0F1115] p-2 text-sm ${item.pendingConfirm ? 'ring-1 ring-amber-400/60' : ''}`}
-              >
-                <p className="text-xs text-slate-500">
-                  {formatTime(item.timestamp)}
-                  {item.status ? ` · ${STATUS_LABEL[item.status] ?? item.status}` : ''}
-                </p>
-                <p className="mt-0.5 text-slate-200">{item.text}</p>
-                {item.pendingConfirm && item.cmdId ? (
-                  <div className="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      className="rounded-md bg-amber-400 px-3 text-sm font-semibold text-black"
-                      onClick={() => send({ type: 'UI_CONFIRM', cmdId: item.cmdId })}
-                    >
-                      승인 실행
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-md bg-slate-700 px-3 text-sm"
-                      onClick={() => send({ type: 'UI_CANCEL', cmdId: item.cmdId })}
-                    >
-                      취소
-                    </button>
-                  </div>
-                ) : null}
-              </li>
-            ))}
-            {view.logs.length === 0 ? <li className="text-sm text-slate-500">아직 기록이 없습니다.</li> : null}
-          </ol>
         </section>
       </div>
-
-      {filtersOpen ? (
-        <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/50 p-4 pt-20" onClick={() => setFiltersOpen(false)}>
-          <div
-            className="w-full max-w-lg rounded-xl bg-[#181B22] p-4"
-            data-testid="feedback-filter-popover"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-red-300">잡힌 되울림 필터</h3>
-              <button type="button" className="rounded-md bg-slate-700 px-3 text-sm" onClick={() => setFiltersOpen(false)}>
-                닫기
-              </button>
-            </div>
-            <p className="mt-1 text-sm text-slate-400">
-              {view.feedbackPath === 'afs2' ? '이 기기는 내장 AFS2 필터를 씁니다.' : '이 기기는 주파수 분석 후 노치를 겁니다.'} 고정 {fixedCount}개 ·
-              실시간 {liveCount}개
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2" data-testid="feedback-badges">
-              {view.feedbackFilters.length === 0 ? (
-                <span className="text-sm text-slate-400">지금 걸린 필터가 없습니다.</span>
-              ) : (
-                view.feedbackFilters.map((filter) => (
-                  <span
-                    key={`${filter.kind}-${filter.slot}-${filter.freqHz}`}
-                    className={`rounded-full px-3 py-1.5 text-sm ${
-                      filter.kind === 'fixed' ? 'bg-amber-400 text-black' : 'bg-red-500 text-white'
-                    }`}
-                  >
-                    {filter.kind === 'fixed' ? '고정' : '실시간'} {formatHz(filter.freqHz)} {filter.gainDb}dB
-                  </span>
-                ))
-              )}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                data-testid="feedback-undo"
-                className="rounded-md bg-amber-400 px-4 text-sm font-semibold text-black"
-                onClick={() => send({ type: 'UI_UNDO_FILTER' })}
-              >
-                방금 잡은 필터 취소
-              </button>
-              <button
-                type="button"
-                data-testid="feedback-reset-live"
-                className="rounded-md bg-slate-700 px-4 text-sm"
-                onClick={() => guard('실시간으로 잡은 되울림 필터를 모두 지웁니다.', () => send({ type: 'UI_RESET_LIVE_FILTERS' }))}
-              >
-                실시간 필터 초기화
-              </button>
-              {view.connectionTarget === 'MOCK_XR16' ? (
-                <button
-                  type="button"
-                  data-testid="feedback-inject"
-                  className="rounded-md bg-[#0F1115] px-4 text-sm text-slate-100 ring-1 ring-white/10"
-                  onClick={() => send({ type: 'UI_INJECT_FEEDBACK', freqHz: 2500, levelDb: -8 })}
-                >
-                  가상 콘솔에 되울림 넣기
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {lightOpen ? <LightSettingsDrawer view={view} send={send} onClose={() => setLightOpen(false)} /> : null}
       {editorOpen ? <StyleEditorModal view={view} send={send} onClose={() => setEditorOpen(false)} /> : null}
@@ -295,14 +289,6 @@ export function LiveView({ view, send }: LiveViewProps) {
     </div>
   );
 }
-
-const STATUS_LABEL: Record<string, string> = {
-  APPLIED: '실행됨',
-  NEED_CONFIRM: '재확인 필요',
-  FAILED: '실패',
-  ANALYZING: '해석 중',
-  INFO: '알림',
-};
 
 function RoleFader({
   channel,
@@ -317,54 +303,42 @@ function RoleFader({
 }) {
   const slider = useSliderValue(channel.faderDb, onFader);
   const override = channel.manualOverrideUntil !== null && channel.manualOverrideUntil > Date.now();
-  const meterHeight = Math.max(2, Math.min(100, ((meter + 60) / 70) * 100));
 
   return (
-    <article
-      data-testid={`live-strip-${channel.channelId}`}
-      className={`flex h-full w-20 shrink-0 flex-col items-center rounded-lg bg-[#0F1115] p-1.5 xl:w-24 xl:p-2 ${
-        override ? 'manual-blink' : 'border border-white/10'
-      }`}
-    >
-      <p className="w-full truncate text-center text-sm font-semibold text-cyan-300">{channel.role || '역할 없음'}</p>
-      <p className="w-full truncate text-center text-xs text-slate-400">{channel.name}</p>
-      <div className="flex h-5 items-center">
-        {channel.recallSafe ? (
-          <span className="rounded bg-amber-400/20 px-1.5 text-xs text-amber-300" data-testid={`live-safe-${channel.channelId}`}>
-            🔒 보호
-          </span>
-        ) : override ? (
-          <span className="text-xs text-amber-300">수동 조작 중</span>
-        ) : null}
-      </div>
-      <div className="mt-1 flex min-h-0 flex-1 items-stretch gap-1">
-        <div className="relative w-3 overflow-hidden rounded bg-slate-800" data-testid={`live-meter-${channel.channelId}`}>
-          <div className="absolute bottom-0 w-full bg-emerald-400" style={{ height: `${meterHeight}%` }} />
+    <article data-testid={`live-strip-${channel.channelId}`} className={`strip w-[84px] shrink-0 ${override ? 'manual-blink' : ''}`}>
+      <div className="px-1.5 pt-1.5">
+        <div className="flex h-4 items-center justify-between">
+          <span className="num text-[10px] font-semibold text-faint">CH{channelNumber(channel.channelId)}</span>
+          {channel.recallSafe ? (
+            <span className="flex items-center gap-0.5 text-[9px] font-bold text-sel" data-testid={`live-safe-${channel.channelId}`} title="보호 잠금">
+              <LockIcon /> SAFE
+            </span>
+          ) : override ? (
+            <span className="text-[9px] font-bold text-sel">MANUAL</span>
+          ) : null}
         </div>
-        <input
-          className="fader fader-fill touch-lock"
-          data-testid={`live-fader-${channel.channelId}`}
-          type="range"
-          min={-60}
-          max={10}
-          step={0.5}
-          {...slider.inputProps}
+        <p className="truncate text-[13px] font-bold leading-tight text-ink">{channel.role || '—'}</p>
+        <p className="truncate text-[10px] leading-tight text-faint">{channel.name}</p>
+        <div className="scribble mt-1" style={{ background: roleColor(channel.role) }} />
+      </div>
+      <div className="flex min-h-0 flex-1 justify-center gap-1 px-1 py-2">
+        <LedMeter db={meter} testId={`live-meter-${channel.channelId}`} />
+        <ProFader
+          value={slider.shown}
+          onChange={slider.change}
+          onEnd={slider.end}
+          label={`${channel.role || channel.name} 페이더`}
+          testId={`live-fader-${channel.channelId}`}
         />
       </div>
-      <p className="mt-1 text-sm" data-testid={`live-fader-db-${channel.channelId}`}>
-        {slider.shown.toFixed(1)} dB
-      </p>
-      <button
-        type="button"
-        data-testid={`live-mute-${channel.channelId}`}
-        aria-pressed={channel.mute}
-        onClick={onMute}
-        className={`mt-1 w-full rounded-md text-sm font-semibold ${
-          channel.mute ? 'bg-red-500 text-white' : 'bg-slate-700 text-slate-100'
-        }`}
-      >
-        {channel.mute ? '음소거 중' : '음소거'}
-      </button>
+      <div className="flex flex-col gap-1 px-1.5 pb-1.5">
+        <p className="num rounded-[3px] border border-line bg-base py-0.5 text-center text-[11px] text-ink" data-testid={`live-fader-db-${channel.channelId}`}>
+          {formatDb(slider.shown)}
+        </p>
+        <button type="button" data-testid={`live-mute-${channel.channelId}`} aria-pressed={channel.mute} onClick={onMute} className="hw-btn led-red w-full">
+          MUTE
+        </button>
+      </div>
     </article>
   );
 }
@@ -378,12 +352,4 @@ function pickRoleChannels(state: ConsoleState | null): ChannelState[] {
 
 function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('ko-KR', { hour12: false });
-}
-
-function formatHz(freqHz: number): string {
-  if (freqHz >= 1000) {
-    const khz = freqHz / 1000;
-    return `${Number.isInteger(khz) ? khz.toFixed(0) : khz.toFixed(1)}kHz`;
-  }
-  return `${Math.round(freqHz)}Hz`;
 }

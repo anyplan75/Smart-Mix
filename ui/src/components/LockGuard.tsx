@@ -44,23 +44,20 @@ export function useLockGuard(liveLock: boolean) {
 
 function LockConfirmModal({ what, onConfirm, onCancel }: { what: string; onConfirm: () => void; onCancel: () => void }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" data-testid="lock-confirm">
-      <div className="w-full max-w-md rounded-xl border border-amber-400/40 bg-[#181B22] p-5">
-        <h3 className="text-lg font-semibold text-amber-300">공연 중 잠금이 켜져 있습니다. 전환할까요?</h3>
-        <p className="mt-2 text-sm text-slate-300" data-testid="lock-confirm-what">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" data-testid="lock-confirm">
+      <div className="panel w-full max-w-sm border-sel/60 p-4">
+        <p className="label-xs flex items-center gap-1.5 text-sel">
+          <span className="led is-warn" /> LIVE LOCK
+        </p>
+        <h3 className="mt-2 text-sm font-semibold text-ink">공연 중 잠금이 켜져 있습니다. 전환할까요?</h3>
+        <p className="num mt-1.5 rounded-hw border border-line bg-base px-2 py-1.5 text-xs text-dim" data-testid="lock-confirm-what">
           {what}
         </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" data-testid="lock-confirm-cancel" className="rounded-md bg-slate-700 px-5 text-sm" onClick={onCancel}>
+        <div className="mt-3 flex justify-end gap-2">
+          <button type="button" data-testid="lock-confirm-cancel" className="hw-btn min-w-20" onClick={onCancel}>
             취소
           </button>
-          <button
-            type="button"
-            data-testid="lock-confirm-ok"
-            className="rounded-md bg-amber-400 px-5 text-sm font-semibold text-black"
-            onClick={onConfirm}
-            autoFocus
-          >
+          <button type="button" data-testid="lock-confirm-ok" className="hw-btn is-on min-w-20" onClick={onConfirm} autoFocus>
             확인
           </button>
         </div>

@@ -25,15 +25,15 @@ export function IemSetupPanel({ buses, connectedCount, channels, send }: IemSetu
   const selected = buses.find((bus) => bus.busId === selectedId) ?? buses[0] ?? null;
 
   return (
-    <section className="grid gap-2 md:grid-cols-[minmax(220px,1fr)_minmax(0,3fr)]" data-testid="iem-setup">
-      <aside className="flex flex-col gap-2 rounded-xl bg-[#181B22] p-3">
-        <div>
-          <h2 className="text-base font-semibold text-cyan-300">개인 인이어(P2)</h2>
-          <p data-testid="iem-connected-count" className="text-xs text-slate-400">
-            접속 중인 연주자 {connectedCount}명
-          </p>
+    <section className="grid gap-2 md:grid-cols-[240px_minmax(0,1fr)]" data-testid="iem-setup">
+      <aside className="panel flex min-h-0 flex-col">
+        <div className="panel-head">
+          <span className="label-xs">AUX · P2</span>
+          <span data-testid="iem-connected-count" className="chip num">
+            접속 {connectedCount}
+          </span>
         </div>
-        <ul className="flex flex-col gap-1.5" data-testid="iem-bus-list">
+        <ul className="flex flex-col gap-1 p-2" data-testid="iem-bus-list">
           {buses.map((bus) => {
             const active = selected?.busId === bus.busId;
             return (
@@ -43,41 +43,24 @@ export function IemSetupPanel({ buses, connectedCount, channels, send }: IemSetu
                   data-testid={`iem-bus-item-${bus.busId}`}
                   aria-pressed={active}
                   onClick={() => setSelectedId(bus.busId)}
-                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
-                    active ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-100'
-                  }`}
+                  className="hw-btn is-lg w-full justify-start gap-2 text-left"
                 >
-                  <span
-                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${bus.enabled ? 'bg-emerald-400' : 'bg-slate-500'}`}
-                    title={bus.enabled ? '접속 허용' : '접속 막힘'}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold">{bus.label || bus.busId}</span>
-                    <span className={`block text-xs ${active ? 'text-black/70' : 'text-slate-400'}`}>
-                      {bus.busId.toUpperCase()} · {bus.enabled ? '허용' : '막힘'} · 접속 {bus.connectedCount}명
-                    </span>
-                  </span>
+                  <span className={`led ${bus.enabled ? 'is-ok' : ''}`} title={bus.enabled ? '접속 허용' : '접속 막힘'} />
+                  <span className="num w-10 shrink-0 text-[11px] text-dim">{bus.busId.toUpperCase()}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px]">{bus.label || bus.busId}</span>
+                  <span className="num text-[10px] text-faint">{bus.connectedCount}</span>
                 </button>
               </li>
             );
           })}
-          {buses.length === 0 ? <li className="text-sm text-slate-400">이 콘솔에는 인이어 버스가 없습니다.</li> : null}
+          {buses.length === 0 ? <li className="px-1 text-xs text-faint">인이어 버스 없음</li> : null}
         </ul>
-        <div className="mt-auto flex flex-col gap-2 pt-2">
-          <a
-            href={IEM_GUIDE_PATH}
-            data-testid="iem-open-guide"
-            className="flex min-h-11 items-center justify-center rounded-md bg-[#0F1115] px-3 text-sm text-cyan-300 ring-1 ring-cyan-400/30"
-          >
-            QR 안내 페이지 열기
+        <div className="mt-auto flex flex-col gap-1.5 border-t border-line p-2">
+          <a href={IEM_GUIDE_PATH} data-testid="iem-open-guide" className="hw-btn">
+            QR 안내 페이지
           </a>
-          <button
-            type="button"
-            data-testid="iem-kick-all"
-            onClick={() => send({ type: 'UI_IEM_KICK_ALL' })}
-            className="rounded-md bg-red-500/90 px-3 text-sm font-semibold text-white"
-          >
-            전체 연주자 연결 끊기
+          <button type="button" data-testid="iem-kick-all" onClick={() => send({ type: 'UI_IEM_KICK_ALL' })} className="hw-btn is-danger">
+            전체 연결 끊기
           </button>
         </div>
       </aside>
@@ -90,7 +73,7 @@ export function IemSetupPanel({ buses, connectedCount, channels, send }: IemSetu
           onQr={() => setQrBus(selected)}
         />
       ) : (
-        <div className="rounded-xl bg-[#181B22] p-4 text-sm text-slate-400">AUX를 고르세요.</div>
+        <div className="panel p-3 text-xs text-faint">AUX 선택</div>
       )}
       {qrBus ? <IemQrSheet bus={buses.find((bus) => bus.busId === qrBus.busId) ?? qrBus} onClose={() => setQrBus(null)} /> : null}
     </section>
@@ -152,7 +135,7 @@ function IemBusDetail({
     pin.finish();
     if (pin.value === bus.pinCode) return;
     if (!/^\d{4,6}$/.test(pin.value)) {
-      setPinWarning('비밀번호는 숫자 4자리(최대 6자리)로 넣어 주세요. 이전 값으로 되돌렸습니다.');
+      setPinWarning('PIN은 숫자 4~6자리 · 이전 값 유지');
       pin.reset();
       return;
     }
@@ -175,17 +158,14 @@ function IemBusDetail({
   const visible = bus.visibleChannels;
 
   return (
-    <article className="flex flex-col gap-3 rounded-xl bg-[#181B22] p-4" data-testid={`iem-bus-${bus.busId}`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold text-slate-100">
-            {bus.busId.toUpperCase()} · {bus.label || '이름 없음'}
-          </h3>
-          <p className="text-xs text-slate-400">
-            접속 {bus.connectedCount}명
-            {caps ? ` · 조절 방식: ${caps.methodLabel}` : ''}
-            {unsupported.length > 0 ? ` · 이 콘솔에서 안 되는 조작: ${unsupported.join(', ')}` : ''}
-          </p>
+    <article className="panel flex flex-col" data-testid={`iem-bus-${bus.busId}`}>
+      <div className="panel-head h-11">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="num text-[11px] font-bold text-faint">{bus.busId.toUpperCase()}</span>
+          <h3 className="truncate text-sm font-bold text-ink">{bus.label || '이름 없음'}</h3>
+          <span className="chip num">접속 {bus.connectedCount}</span>
+          {caps ? <span className="chip">{caps.methodLabel}</span> : null}
+          {unsupported.length > 0 ? <span className="chip is-on truncate" title={unsupported.join(', ')}>미지원 {unsupported.length}</span> : null}
         </div>
         <button
           type="button"
@@ -193,53 +173,48 @@ function IemBusDetail({
           aria-checked={bus.enabled}
           data-testid={`iem-enabled-${bus.busId}`}
           onClick={() => save({ enabled: !bus.enabled })}
-          className={`flex items-center gap-3 rounded-full px-4 text-sm font-semibold ${
-            bus.enabled ? 'bg-emerald-400 text-black' : 'bg-slate-700 text-slate-100'
-          }`}
+          className="hw-btn led-steel min-w-[104px]"
         >
-          <span
-            className={`relative inline-block h-6 w-11 rounded-full transition-colors ${bus.enabled ? 'bg-black/30' : 'bg-black/40'}`}
-          >
-            <span
-              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${bus.enabled ? 'left-[22px]' : 'left-0.5'}`}
-            />
-          </span>
-          접속 허용 {bus.enabled ? '켜짐' : '꺼짐'}
+          <span className={`led ${bus.enabled ? 'is-ok' : ''}`} />
+          접속 허용 {bus.enabled ? 'ON' : 'OFF'}
         </button>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2">
-        <label className="flex flex-col gap-1 text-sm">
-          이름
+      <div className="grid grid-cols-4 gap-2 p-2.5">
+        <label className="flex flex-col gap-1">
+          <span className="label-xs">이름</span>
           <input
             value={label.value}
             data-testid={`iem-label-${bus.busId}`}
-            placeholder="예: 인도자 P2"
+            placeholder="인도자 P2"
             onChange={(event) => label.change(event.target.value)}
             onBlur={commitLabel}
             onKeyDown={onEnter(commitLabel)}
-            className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+            className="field"
           />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          4자리 비밀번호
+        <label className="flex flex-col gap-1">
+          <span className="label-xs">PIN</span>
           <input
             value={pin.value}
             inputMode="numeric"
             data-testid={`iem-pin-${bus.busId}`}
-            onChange={(event) => pin.change(event.target.value.replace(/\D/g, '').slice(0, 6))}
+            onChange={(event) => {
+              setPinWarning('');
+              pin.change(event.target.value.replace(/\D/g, '').slice(0, 6));
+            }}
             onBlur={commitPin}
             onKeyDown={onEnter(commitPin)}
-            className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3 font-mono tracking-widest"
+            className="field num tracking-[0.3em]"
           />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          내 채널 지정
+        <label className="flex flex-col gap-1">
+          <span className="label-xs">내 채널</span>
           <select
             value={bus.ownChannelId}
             data-testid={`iem-own-${bus.busId}`}
             onChange={(event) => save({ ownChannelId: event.target.value })}
-            className="rounded-md border border-white/10 bg-[#0F1115] px-3"
+            className="field"
           >
             {bus.ownChannelId ? null : <option value="">지정 안 함</option>}
             {channels.map((channel) => (
@@ -249,8 +224,8 @@ function IemBusDetail({
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          최대 음량 제한 (dB)
+        <label className="flex flex-col gap-1">
+          <span className="label-xs">MAX dB</span>
           <input
             value={maxLevel.value}
             inputMode="decimal"
@@ -258,19 +233,19 @@ function IemBusDetail({
             onChange={(event) => maxLevel.change(event.target.value)}
             onBlur={commitMaxLevel}
             onKeyDown={onEnter(commitMaxLevel)}
-            className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+            className="field num"
           />
         </label>
       </div>
       {pinWarning ? (
-        <p className="text-sm text-amber-300" data-testid={`iem-pin-warning-${bus.busId}`}>
+        <p className="px-2.5 text-[11px] text-sel" data-testid={`iem-pin-warning-${bus.busId}`}>
           {pinWarning}
         </p>
       ) : null}
 
-      <fieldset>
-        <legend className="text-sm text-slate-300">노출 채널 선택 (아무것도 안 고르면 전체)</legend>
-        <div className="mt-2 flex flex-wrap gap-1.5" data-testid={`iem-visible-${bus.busId}`}>
+      <fieldset className="px-2.5 pb-2.5">
+        <legend className="label-xs">노출 채널 · 미선택=전체</legend>
+        <div className="mt-1.5 grid grid-cols-8 gap-1" data-testid={`iem-visible-${bus.busId}`}>
           {channels.map((channel) => {
             const checked = visible.includes(channel.channelId);
             return (
@@ -280,14 +255,10 @@ function IemBusDetail({
                 aria-pressed={checked}
                 data-testid={`iem-visible-${bus.busId}-${channel.channelId}`}
                 onClick={() => {
-                  const next = checked
-                    ? visible.filter((item) => item !== channel.channelId)
-                    : [...visible, channel.channelId];
+                  const next = checked ? visible.filter((item) => item !== channel.channelId) : [...visible, channel.channelId];
                   save({ visibleChannels: next });
                 }}
-                className={`rounded-full px-3 text-xs ${
-                  checked ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#0F1115] text-slate-300 ring-1 ring-white/10'
-                }`}
+                className="hw-btn is-sm led-steel min-w-0 truncate px-1"
               >
                 {channel.name}
               </button>
@@ -296,31 +267,16 @@ function IemBusDetail({
         </div>
       </fieldset>
 
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
-        <button
-          type="button"
-          data-testid={`iem-regen-${bus.busId}`}
-          onClick={() => send({ type: 'UI_IEM_REGEN_TOKEN', busId: bus.busId })}
-          className="rounded-md bg-slate-700 px-3 text-sm"
-        >
-          주소 다시 만들기
+      <div className="mt-auto flex items-center justify-between gap-2 border-t border-line p-2">
+        <button type="button" data-testid={`iem-regen-${bus.busId}`} onClick={() => send({ type: 'UI_IEM_REGEN_TOKEN', busId: bus.busId })} className="hw-btn">
+          주소 새로 만들기
         </button>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid={`iem-qr-${bus.busId}`}
-            onClick={onQr}
-            className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
-          >
-            QR 코드 바로 보기/인쇄
+        <div className="flex gap-1.5">
+          <button type="button" data-testid={`iem-save-default-${bus.busId}`} onClick={() => send({ type: 'UI_IEM_SAVE_DEFAULT', busId: bus.busId })} className="hw-btn">
+            현재 밸런스 → 기본값
           </button>
-          <button
-            type="button"
-            data-testid={`iem-save-default-${bus.busId}`}
-            onClick={() => send({ type: 'UI_IEM_SAVE_DEFAULT', busId: bus.busId })}
-            className="rounded-md bg-amber-400 px-4 text-sm font-semibold text-black"
-          >
-            현재 밸런스를 기본값으로 저장
+          <button type="button" data-testid={`iem-qr-${bus.busId}`} onClick={onQr} className="hw-btn is-primary">
+            QR 보기 · 인쇄
           </button>
         </div>
       </div>
@@ -337,19 +293,19 @@ function IemQrSheet({ bus, onClose }: { bus: UiIemBus; onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4" data-testid="iem-qr-sheet">
-      <div className="w-full max-w-md rounded-xl bg-white p-5 text-center text-black print:shadow-none">
+      <div className="w-full max-w-md rounded-panel bg-white p-5 text-center text-black print:shadow-none">
         <h3 className="text-xl font-semibold">{bus.label}</h3>
         {qr ? <img src={qr} alt={`${bus.label} QR`} className="mx-auto mt-4 h-64 w-64" /> : null}
         <p className="mt-3 break-all text-sm">{bus.url}</p>
         <p className="mt-2 text-2xl font-semibold tracking-[0.3em]" data-testid="iem-qr-pin">
           {bus.pinCode}
         </p>
-        {!bus.enabled ? <p className="mt-2 text-sm text-red-600">지금은 [접속 허용]이 꺼져 있어 들어올 수 없습니다.</p> : null}
+        {!bus.enabled ? <p className="mt-2 text-sm text-red-600">접속 허용 OFF</p> : null}
         <div className="mt-4 flex justify-center gap-2 print:hidden">
-          <button type="button" onClick={() => window.print()} className="rounded-md bg-cyan-500 px-4 py-2 font-semibold">
+          <button type="button" onClick={() => window.print()} className="rounded-hw border border-slate-400 px-4 py-2 text-sm font-semibold">
             인쇄
           </button>
-          <button type="button" data-testid="iem-qr-close" onClick={onClose} className="rounded-md bg-slate-200 px-4 py-2">
+          <button type="button" data-testid="iem-qr-close" onClick={onClose} className="rounded-hw border border-slate-300 px-4 py-2 text-sm">
             닫기
           </button>
         </div>

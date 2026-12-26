@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { UiStyleDocument, UiStyleRoleRule } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
+import { CloseIcon, PlusIcon } from '../components/icons.js';
 
 interface StyleEditorModalProps {
   view: EngineViewState;
@@ -59,7 +60,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
     const style: UiStyleDocument = {
       id,
       name: '새 스타일',
-      hint: '역할별 규칙을 고쳐 저장하세요',
+      hint: '새 규칙',
       rules: [
         {
           roles: ['인도자', 'worship_leader'],
@@ -73,156 +74,122 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-[#181B22] p-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-cyan-300">스타일 편집</h2>
-            <p className="mt-1 text-sm text-slate-400">역할 이름 기준으로 음량·EQ·잔향을 고칩니다.</p>
-          </div>
-          <button type="button" className="rounded-md bg-slate-700 px-3 text-sm" onClick={onClose}>
-            닫기
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
+      <div className="panel flex max-h-[90vh] w-full max-w-3xl flex-col">
+        <div className="panel-head h-11">
+          <span className="label-xs text-ink">STYLE EDITOR</span>
+          <button type="button" className="hw-btn is-sm" aria-label="닫기" onClick={onClose}>
+            <CloseIcon />
           </button>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-line p-2">
           {view.styles.map((style) => (
             <button
               key={style.id}
               type="button"
               data-testid={`style-pick-${style.id}`}
+              aria-pressed={selectedId === style.id}
               onClick={() => setSelectedId(style.id)}
-              className={`rounded-md px-3 text-sm ${
-                selectedId === style.id ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-100'
-              }`}
+              className="hw-btn"
             >
               {style.name}
             </button>
           ))}
-        </div>
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="style-clone"
-            className="rounded-md bg-amber-400 px-3 text-sm font-semibold text-black"
-            onClick={clone}
-          >
-            이 스타일 복제
+          <span className="flex-1" />
+          <button type="button" data-testid="style-clone" className="hw-btn" onClick={clone}>
+            복제
           </button>
-          <button
-            type="button"
-            data-testid="style-create"
-            className="rounded-md bg-cyan-400 px-3 text-sm font-semibold text-black"
-            onClick={createNew}
-          >
-            새 스타일 추가
+          <button type="button" data-testid="style-create" className="hw-btn" onClick={createNew}>
+            <PlusIcon /> 새 스타일
           </button>
         </div>
 
         {draft ? (
-          <div className="mt-4 grid gap-3">
-            <label className="grid gap-1 text-sm">
-              이름
-              <input
-                data-testid="style-name"
-                className="rounded-md border border-white/10 bg-[#0F1115] px-3"
-                value={draft.name}
-                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              />
-            </label>
-            <label className="grid gap-1 text-sm">
-              설명
-              <input
-                className="rounded-md border border-white/10 bg-[#0F1115] px-3"
-                value={draft.hint}
-                    onChange={(event) => setDraft({ ...draft, hint: event.target.value })}
-              />
-            </label>
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="grid gap-1">
+                <span className="label-xs">이름</span>
+                <input data-testid="style-name" className="field" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+              </label>
+              <label className="grid gap-1">
+                <span className="label-xs">태그</span>
+                <input className="field" value={draft.hint} onChange={(event) => setDraft({ ...draft, hint: event.target.value })} />
+              </label>
+            </div>
 
+            <div className="grid grid-cols-[minmax(0,1fr)_88px_88px_88px] gap-x-2 px-1 pt-1">
+              <span className="label-xs">역할 (쉼표)</span>
+              <span className="label-xs">FADER dB</span>
+              <span className="label-xs">EQ dB</span>
+              <span className="label-xs">REV dB</span>
+            </div>
             {draft.rules.map((rule, index) => (
-              <article key={`${rule.roles.join('-')}-${index}`} className="rounded-lg bg-[#0F1115] p-3">
-                <label className="grid gap-1 text-sm">
-                  역할 이름 (쉼표로 구분)
-                  <input
-                    className="rounded-md border border-white/10 bg-[#181B22] px-3"
-                    value={rule.roles.join(', ')}
-                            onChange={(event) =>
-                      updateRule(index, {
-                        roles: event.target.value
-                          .split(',')
-                          .map((item) => item.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                  />
-                </label>
-                <div className="mt-3 grid gap-3 md:grid-cols-3">
-                  <label className="grid gap-1 text-sm">
-                    상대 음량 (dB)
-                    <input
-                      data-testid={`style-fader-${index}`}
-                      type="number"
-                      step={0.5}
-                      className="rounded-md border border-white/10 bg-[#181B22] px-3"
-                      value={rule.fader?.deltaDb ?? rule.fader?.offsetDb ?? 0}
-                                onChange={(event) => {
-                        const value = Number(event.target.value);
-                        const mode = rule.fader?.mode === 'relative' ? 'relative' : 'delta';
-                        updateRule(index, {
-                          fader:
-                            mode === 'relative'
-                              ? { ...rule.fader, mode, offsetDb: value }
-                              : { mode: 'delta', deltaDb: value },
-                        });
-                      }}
-                    />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    EQ 변화 (dB)
-                    <input
-                      data-testid={`style-eq-${index}`}
-                      type="number"
-                      step={0.5}
-                      className="rounded-md border border-white/10 bg-[#181B22] px-3"
-                      value={rule.eq?.[0]?.deltaDb ?? 0}
-                                onChange={(event) => {
-                        const deltaDb = Number(event.target.value);
-                        const first = rule.eq?.[0] ?? { frequencyHz: 2500, deltaDb: 0, priority: 80 };
-                        updateRule(index, { eq: [{ ...first, deltaDb }, ...(rule.eq?.slice(1) ?? [])] });
-                      }}
-                    />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    잔향 센드 (dB)
-                    <input
-                      data-testid={`style-send-${index}`}
-                      type="number"
-                      step={0.5}
-                      className="rounded-md border border-white/10 bg-[#181B22] px-3"
-                      value={rule.sends?.[0]?.deltaDb ?? 0}
-                                onChange={(event) => {
-                        const deltaDb = Number(event.target.value);
-                        updateRule(index, { sends: [{ busIndex: 0, deltaDb }] });
-                      }}
-                    />
-                  </label>
-                </div>
+              <article
+                key={`${rule.roles.join('-')}-${index}`}
+                className="grid grid-cols-[minmax(0,1fr)_88px_88px_88px] gap-x-2 rounded-hw border border-line bg-card p-1.5"
+              >
+                <input
+                  className="field"
+                  value={rule.roles.join(', ')}
+                  onChange={(event) =>
+                    updateRule(index, {
+                      roles: event.target.value
+                        .split(',')
+                        .map((item) => item.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+                <input
+                  data-testid={`style-fader-${index}`}
+                  type="number"
+                  step={0.5}
+                  className="field num"
+                  value={rule.fader?.deltaDb ?? rule.fader?.offsetDb ?? 0}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    const mode = rule.fader?.mode === 'relative' ? 'relative' : 'delta';
+                    updateRule(index, {
+                      fader: mode === 'relative' ? { ...rule.fader, mode, offsetDb: value } : { mode: 'delta', deltaDb: value },
+                    });
+                  }}
+                />
+                <input
+                  data-testid={`style-eq-${index}`}
+                  type="number"
+                  step={0.5}
+                  className="field num"
+                  value={rule.eq?.[0]?.deltaDb ?? 0}
+                  onChange={(event) => {
+                    const deltaDb = Number(event.target.value);
+                    const first = rule.eq?.[0] ?? { frequencyHz: 2500, deltaDb: 0, priority: 80 };
+                    updateRule(index, { eq: [{ ...first, deltaDb }, ...(rule.eq?.slice(1) ?? [])] });
+                  }}
+                />
+                <input
+                  data-testid={`style-send-${index}`}
+                  type="number"
+                  step={0.5}
+                  className="field num"
+                  value={rule.sends?.[0]?.deltaDb ?? 0}
+                  onChange={(event) => {
+                    const deltaDb = Number(event.target.value);
+                    updateRule(index, { sends: [{ busIndex: 0, deltaDb }] });
+                  }}
+                />
               </article>
             ))}
-
-            <button
-              type="button"
-                data-testid="style-save"
-              className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
-              onClick={save}
-            >
-              엔진에 저장
-            </button>
           </div>
         ) : (
-          <p className="mt-4 text-sm text-slate-400">스타일을 불러오는 중입니다.</p>
+          <p className="p-3 text-xs text-faint">불러오는 중…</p>
         )}
+
+        <div className="flex justify-end border-t border-line p-2">
+          <button type="button" data-testid="style-save" className="hw-btn is-primary min-w-24" onClick={save} disabled={!draft}>
+            저장
+          </button>
+        </div>
       </div>
     </div>
   );

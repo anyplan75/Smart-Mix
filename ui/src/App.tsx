@@ -54,7 +54,7 @@ function DirectorApp() {
   }, [view.lastSnapshotId]);
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-[#0F1115] text-slate-100">
+    <div className="flex h-dvh flex-col overflow-hidden bg-base text-ink">
       <StatusBar
         kindLabel={kindLabel}
         connected={view.connected}

@@ -4,7 +4,6 @@
  *
  * 페이더·슬라이더 공통 동작입니다.
  * 끄는 동안 0.1초마다 엔진에 보내고, 손을 떼면 마지막 값을 한 번 더 보냅니다.
- * 손가락이 아니라 키보드나 프로그램으로 값을 바꿔도 엔진에 전달됩니다.
  * 엔진 값이 따라올 때까지(최대 1.5초) 화면은 내가 움직인 값을 보여 줘서 손잡이가 튀지 않습니다.
  */
 
@@ -72,15 +71,5 @@ export function useSliderValue(value: number, onCommit: (value: number) => void)
     [],
   );
 
-  return {
-    shown: local ?? value,
-    inputProps: {
-      value: local ?? value,
-      onChange: (event: { target: { value: string } }) => change(Number(event.target.value)),
-      onPointerUp: end,
-      onPointerCancel: end,
-      onKeyUp: end,
-      onBlur: end,
-    },
-  };
+  return { shown: local ?? value, change, end };
 }
