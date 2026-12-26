@@ -83,7 +83,7 @@ import { LightSyncLoop } from './audio/light-sync-loop.js';
 import { LightSyncRuntime } from './audio/light-sync-runtime.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
-import type { ConsoleKind } from '@console-ai-hub/shared';
+import type { ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
 import {
   buildIemGuideCards,
   buildIemUrl,
@@ -96,6 +96,9 @@ import {
 import { pickLanHost } from './server/lan-host.js';
 import { IemHub, IemWsServer } from './server/iem-ws.js';
 import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   decodeHiqnet,
   decodeMultiParamGet,
@@ -116,6 +119,7 @@ import { SiPerformerAdapter } from './adapters/si-performer.js';
 import { MockSiPerformer } from './simulator/mock-si-performer.js';
 import { HiqnetIemRoute } from './server/iem-control.js';
 import { UiRuntime } from './server/ui-runtime.js';
+import { UiWsServer } from './server/ui-ws.js';
 import { startHttp } from './server/static-host.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { planIemPresetApply, type IemPersonalPreset } from '@console-ai-hub/shared';
@@ -2142,6 +2146,218 @@ describe('개인 인이어 QR + 버스 비밀번호', () => {
         else process.env[key] = value;
       });
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** 일반 웹소켓 받은편지함. 원하는 메시지가 올 때까지 기다립니다 */
+async function openWsInbox(url: string) {
+  const socket = new WebSocket(url);
+  const inbox: Array<Record<string, unknown>> = [];
+  socket.on('message', (data) => inbox.push(JSON.parse(String(data)) as Record<string, unknown>));
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+  });
+  const waitFor = async (type: string, test: (message: Record<string, unknown>) => boolean = () => true, timeoutMs = 4000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const index = inbox.findIndex((message) => message.type === type && test(message));
+      if (index >= 0) return inbox.splice(index, 1)[0] as Record<string, unknown>;
+      await delay(20);
+    }
+    throw new Error(`${type} 응답이 없습니다`);
+  };
+  return { waitFor, clear: () => inbox.splice(0, inbox.length), close: () => socket.close() };
+}
+
+describe('폰 센드 → 감독 화면', () => {
+  it('연주자 폰에서 센드·음소거를 바꾸면 감독 화면 UI_STATE도 1초 안에 같은 값이 된다', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-echo-'));
+    const keys = ['SMART_MIX_DATA', 'SMART_MIX_IEM_STORE'];
+    const previous = keys.map((key) => process.env[key]);
+    process.env.SMART_MIX_DATA = tempDir;
+    process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
+    const mock = new MockXr16({ port: 11051 });
+    const engine = new Stage1Engine({ adapter: new Xr16Adapter({ port: 11051, timeoutMs: 2000 }) });
+    const hub = new IemHub(engine);
+    const ui = new UiWsServer({ engine, iem: hub, host: '127.0.0.1', port: 19181 });
+    const http = createServer((_req, res) => res.end('iem'));
+    const iemWs = new IemWsServer(hub);
+    iemWs.attachHttp(http);
+    const sockets: Array<{ close(): void }> = [];
+    const sendOf = (message: Record<string, unknown>, channelId: string) => {
+      const state = message.state as ConsoleState;
+      return state.channels[channelId]?.sends.find((send) => send.busIndex === 0);
+    };
+    try {
+      await mock.start();
+      await engine.start();
+      await hub.start();
+      await ui.start();
+      await new Promise<void>((resolve) => http.listen(18095, '127.0.0.1', () => resolve()));
+      await hub.saveAdminBus({ busId: 'aux1', enabled: true, pinCode: '2468', maxLevelDb: 0 });
+      const token = (await hub.adminBuses()).find((bus) => bus.busId === 'aux1')?.accessToken ?? '';
+
+      const director = await openWsInbox('ws://127.0.0.1:19181');
+      sockets.push(director);
+      await director.waitFor('UI_STATE');
+      const phone = await openIemSocket(18095);
+      sockets.push(phone);
+      phone.send({ type: 'IEM_HELLO', busId: 'aux1', accessToken: token });
+      await phone.waitFor('IEM_NEED_PIN');
+      phone.send({ type: 'IEM_LOGIN', pin: '2468' });
+      await phone.waitFor('IEM_STATE');
+      await delay(300);
+      director.clear();
+
+      const started = Date.now();
+      phone.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -12 });
+      await director.waitFor(
+        'UI_STATE',
+        (message) => Math.abs((sendOf(message, 'ch01')?.levelDb ?? 99) - -12) < 0.3,
+        1000,
+      );
+      assert.ok(Date.now() - started < 1000);
+
+      phone.send({ type: 'IEM_SET_SEND_MUTE', channelId: 'ch02', muted: true });
+      await director.waitFor('UI_STATE', (message) => sendOf(message, 'ch02')?.muted === true, 1000);
+    } finally {
+      for (const socket of sockets) socket.close();
+      await ui.stop();
+      await iemWs.stop();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await hub.stop();
+      await engine.stop();
+      await mock.stop();
+      keys.forEach((key, index) => {
+        const value = previous[index];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      });
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('엔진 종료와 포트', () => {
+  const enginePorts = [8080, 9100, 9101, 9102];
+  const logs: string[] = [];
+  const engineDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  /** 이 포트를 지금 열 수 있으면(아무도 안 쓰면) true */
+  const portFree = (port: number) =>
+    new Promise<boolean>((resolve) => {
+      const probe = createNetServer();
+      probe.once('error', () => resolve(false));
+      probe.listen(port, '0.0.0.0', () => probe.close(() => resolve(true)));
+    });
+  const allFree = async () => (await Promise.all(enginePorts.map(portFree))).every(Boolean);
+  const waitUntil = async (check: () => Promise<boolean>, timeoutMs: number) => {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      if (await check()) return Date.now() - started;
+      await delay(50);
+    }
+    throw new Error(`${timeoutMs}ms 안에 조건이 맞지 않았습니다`);
+  };
+  const exited = (child: ChildProcess) =>
+    new Promise<number>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve(0);
+      else child.once('exit', () => resolve(0));
+    });
+
+  const launch = async (script: string, dataDir: string) => {
+    const child = spawn(process.execPath, [path.join(engineDir, 'dist', script)], {
+      cwd: engineDir,
+      env: {
+        ...process.env,
+        SMART_MIX_DATA: dataDir,
+        SMART_MIX_UI_DIST: path.join(dataDir, 'ui'),
+        CONSOLE_HUB_NO_OPEN: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout?.on('data', (chunk: Buffer) => logs.push(chunk.toString('utf8')));
+    child.stderr?.on('data', (chunk: Buffer) => logs.push(chunk.toString('utf8')));
+    // 4개 포트가 모두 듣고 있어야 켜진 것입니다
+    await waitUntil(async () => !(await Promise.all(enginePorts.map(portFree))).some(Boolean), 15000);
+    return child;
+  };
+
+  /** 아이패드·폰·조명 화면이 붙어 있는 상태를 흉내 냅니다 */
+  const attachClients = async () => {
+    const urls = ['ws://127.0.0.1:8080/iem-ws', 'ws://127.0.0.1:9100', 'ws://127.0.0.1:9101', 'ws://127.0.0.1:9102'];
+    const sockets = urls.map((url) => new WebSocket(url));
+    await Promise.all(sockets.map((socket) => new Promise((resolve) => {
+      socket.once('open', resolve);
+      socket.once('error', resolve);
+    })));
+    await (await fetch('http://127.0.0.1:8080/', { keepalive: true })).text();
+    return () => sockets.forEach((socket) => socket.terminate());
+  };
+
+  it('SIGTERM·SIGINT·정지 요청 모두 4개 포트를 닫고, 바로 다시 켜도 충돌하지 않는다', async (t) => {
+    if (!(await allFree())) {
+      t.skip('8080·9100·9101·9102 중 이미 쓰는 포트가 있어 건너뜁니다');
+      return;
+    }
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-ports-'));
+    await mkdir(path.join(dataDir, 'ui'), { recursive: true });
+    await writeFile(path.join(dataDir, 'ui', 'index.html'), '<div id="root"></div>');
+    const children: ChildProcess[] = [];
+    try {
+      // 1) 맥 앱 종료와 같은 길: 감시기에 SIGTERM
+      const first = await launch('watchdog.js', dataDir);
+      children.push(first);
+      let detach = await attachClients();
+      first.kill('SIGTERM');
+      await Promise.race([exited(first), delay(4000).then(() => assert.fail('감시기가 4초 안에 끝나지 않았습니다'))]);
+      assert.ok((await waitUntil(allFree, 1000)) < 1000);
+      detach();
+
+      // 2) 끄자마자 다시 켜기 + 다음 실행이 보내는 정지 요청
+      const second = await launch('watchdog.js', dataDir);
+      children.push(second);
+      detach = await attachClients();
+      const record = JSON.parse(await readFile(path.join(dataDir, 'engine.pid'), 'utf8')) as {
+        watchdogPid: number;
+        enginePid: number;
+        stopToken: string;
+      };
+      assert.equal(record.watchdogPid, second.pid);
+      assert.ok(record.enginePid > 1 && record.stopToken.length >= 32);
+      const wrong = await fetch('http://127.0.0.1:8080/__smartmix/stop', {
+        method: 'POST',
+        headers: { 'X-Smart-Mix-Stop-Token': 'x'.repeat(record.stopToken.length) },
+      });
+      assert.equal(wrong.status, 403);
+      const noHeader = await fetch('http://127.0.0.1:8080/__smartmix/stop', { method: 'POST' });
+      assert.equal(noHeader.status, 403);
+      const ok = await fetch('http://127.0.0.1:8080/__smartmix/stop', {
+        method: 'POST',
+        headers: { 'X-Smart-Mix-Stop-Token': record.stopToken },
+      });
+      assert.equal(ok.status, 202);
+      await Promise.race([exited(second), delay(4000).then(() => assert.fail('정지 요청 뒤 감시기가 남았습니다'))]);
+      await waitUntil(allFree, 1000);
+      await assert.rejects(readFile(path.join(dataDir, 'engine.pid'), 'utf8'));
+      detach();
+
+      // 3) 터미널에서 엔진만 켜고 Ctrl+C(SIGINT)
+      const third = await launch(path.join('server', 'static-host.js'), dataDir);
+      children.push(third);
+      detach = await attachClients();
+      third.kill('SIGINT');
+      await Promise.race([exited(third), delay(3500).then(() => assert.fail('엔진이 3.5초 안에 끝나지 않았습니다'))]);
+      await waitUntil(allFree, 1000);
+      detach();
+    } catch (error) {
+      console.error(logs.join(''));
+      throw error;
+    } finally {
+      for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await rm(dataDir, { recursive: true, force: true });
     }
   });
 });

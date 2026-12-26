@@ -129,7 +129,7 @@ export class LightBridge {
   }
 
   async stop(): Promise<void> {
-    for (const socket of this.clients) socket.close();
+    for (const socket of this.clients) socket.terminate();
     this.clients.clear();
     const server = this.server;
     this.server = null;

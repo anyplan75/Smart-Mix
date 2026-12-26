@@ -10,6 +10,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Xr16Adapter } from '../adapters/xr16.js';
@@ -88,8 +89,17 @@ async function sendFile(res: ServerResponse, filePath: string): Promise<void> {
 }
 
 /** 없는 주소(/iem-guide, /iem/aux1 등)는 index.html을 돌려 화면이 주소를 보고 페이지를 고릅니다 */
-export function startHttp(root: string, port: number, host = '0.0.0.0'): Promise<ReturnType<typeof createServer>> {
+export function startHttp(
+  root: string,
+  port: number,
+  host = '0.0.0.0',
+  stop?: { token: string; onStop: () => void },
+): Promise<ReturnType<typeof createServer>> {
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (stop && req.url === ENGINE_STOP_PATH) {
+      handleStopRequest(req, res, stop);
+      return;
+    }
     void (async () => {
       try {
         const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
@@ -117,6 +127,33 @@ export function startHttp(root: string, port: number, host = '0.0.0.0'): Promise
     server.once('error', reject);
     server.listen(port, host, () => resolve(server));
   });
+}
+
+/** 맥 앱이 다음 실행 때 남은 옛 엔진에게 「꺼 달라」고 부탁하는 주소 */
+export const ENGINE_STOP_PATH = '/__smartmix/stop';
+
+/**
+ * 같은 맥(127.0.0.1)에서, 감시기가 만든 일회용 열쇠를 머리글에 실어 보낸 POST만 받습니다.
+ * 머리글이 필요하므로 웹페이지가 몰래 보내는 요청(CORS 사전 확인 실패)은 막힙니다.
+ */
+function handleStopRequest(req: IncomingMessage, res: ServerResponse, stop: { token: string; onStop: () => void }): void {
+  const remote = req.socket.remoteAddress ?? '';
+  const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  const token = req.headers['x-smart-mix-stop-token'];
+  if (req.method !== 'POST' || !local || typeof token !== 'string' || !sameToken(token, stop.token)) {
+    res.writeHead(403);
+    res.end('forbidden');
+    return;
+  }
+  res.writeHead(202, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+  res.end('stopping');
+  stop.onStop();
+}
+
+function sameToken(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return expected.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 
 async function main(): Promise<void> {
@@ -172,7 +209,18 @@ async function main(): Promise<void> {
   await intercom.start();
   await ui.start();
   // 현장 화면은 소리 장치 목록보다 먼저 엽니다. 장치 조회가 늦어도 화면은 열립니다.
-  const http = await startHttp(dist, STATIC_HTTP_PORT);
+  const stopToken = process.env.SMART_MIX_STOP_TOKEN?.trim() ?? '';
+  // 켜는 도중(조명 장치 조회 등)에 온 정지 요청은 기억했다가, 종료 준비가 끝나면 바로 처리합니다
+  let stopRequestedEarly = false;
+  let onStopRequest: () => void = () => {
+    stopRequestedEarly = true;
+  };
+  const http = await startHttp(
+    dist,
+    STATIC_HTTP_PORT,
+    '0.0.0.0',
+    stopToken ? { token: stopToken, onStop: () => onStopRequest() } : undefined,
+  );
   iemWs.attachHttp(http);
   await light.start();
   if (saved) {
@@ -195,31 +243,91 @@ async function main(): Promise<void> {
   console.log(`조명 소리 입력 ${light.loop.getDeviceId()}`);
 
   let stopping = false;
-  const shutdown = async () => {
+  const shutdown = async (reason: string) => {
     if (stopping) return;
     stopping = true;
+    console.log(`엔진 종료(${reason}): 포트 ${ENGINE_PORTS.join('·')}를 닫습니다.`);
+    // 어느 단계가 멈춰도 프로세스는 반드시 끝나 포트가 풀리게 합니다
+    setTimeout(() => {
+      console.error(`엔진 종료가 ${SHUTDOWN_DEADLINE_MS}ms를 넘어 강제로 끝냅니다.`);
+      process.exit(0);
+    }, SHUTDOWN_DEADLINE_MS);
     clearInterval(persist);
-    try {
-      await saveSession(await captureSession(runtime));
-    } catch {
-      // 저장에 실패해도 연결은 정리합니다
-    }
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-    await ui.stop();
-    await iemWs.stop();
-    await iem.stop();
-    await intercom.stop();
-    await light.stop();
-    await runtime.stop();
+    await stepWithin('세션 저장', 800, async () => saveSession(await captureSession(runtime)));
+    // 듣기 포트를 먼저 모두 닫아, 다음 엔진이 바로 같은 포트를 열 수 있게 합니다
+    const httpClosed = new Promise<void>((resolve) => http.close(() => resolve()));
+    http.closeAllConnections();
+    await Promise.all([
+      stepWithin('화면 소켓 9101', 600, () => ui.stop()),
+      stepWithin('인이어 소켓', 600, () => iemWs.stop()),
+      stepWithin('인터컴 9100', 600, () => intercom.stop()),
+      stepWithin('조명 9102', 600, () => light.stop()),
+    ]);
+    await stepWithin('현장 화면 8080', 600, () => httpClosed);
+    await stepWithin('HiQnet 연결', 600, () => iem.stop());
+    await stepWithin('콘솔 연결', 800, () => runtime.stop());
+    console.log('엔진을 정상 종료했습니다.');
     process.exit(0);
   };
 
-  process.on('SIGINT', () => {
-    void shutdown();
+  // 감시기 밑에서 돌 때는 감시기부터 끕니다. 엔진만 끄면 감시기가 다시 켭니다
+  const requestStop = () => {
+    const parent = Number(process.env.SMART_MIX_PARENT_PID);
+    if (Number.isInteger(parent) && parent > 1 && process.ppid === parent) {
+      try {
+        process.kill(parent, 'SIGTERM');
+        return;
+      } catch {
+        // 감시기에 신호를 못 보내면 엔진만이라도 끕니다
+      }
+    }
+    void shutdown('정지 요청');
+  };
+
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(signal, () => {
+      void shutdown(signal);
+    });
+  }
+  watchParent(() => void shutdown('감시기 없음'));
+  onStopRequest = requestStop;
+  if (stopRequestedEarly) requestStop();
+}
+
+/** 엔진이 쓰는 듣기 포트. 끌 때 모두 닫혀야 다음 실행이 충돌하지 않습니다 */
+export const ENGINE_PORTS = [STATIC_HTTP_PORT, INTERCOM_WS_PORT, UI_WS_PORT, LIGHT_WS_PORT] as const;
+const SHUTDOWN_DEADLINE_MS = 3000;
+
+/** 한 단계가 늦어도 다음 단계로 넘어갑니다. 실패는 기록만 남깁니다 */
+async function stepWithin(label: string, ms: number, task: () => Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => resolve('late'), ms);
   });
-  process.on('SIGTERM', () => {
-    void shutdown();
-  });
+  try {
+    const result = await Promise.race([task().then(() => 'done' as const), late]);
+    if (result === 'late') console.error(`종료 단계가 늦어 건너뜁니다: ${label}`);
+  } catch (error) {
+    console.error(`종료 단계 실패: ${label} ${error instanceof Error ? error.message : ''}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 감시기(watchdog)가 강제로 꺼져 엔진만 남으면 포트를 쥔 채 떠돌게 됩니다.
+ * 감시기가 알려 준 부모 번호가 바뀌면(부모가 사라지면) 스스로 끕니다.
+ */
+function watchParent(onGone: () => void): void {
+  const expected = Number(process.env.SMART_MIX_PARENT_PID);
+  if (!Number.isInteger(expected) || expected <= 1) return;
+  const timer = setInterval(() => {
+    if (process.ppid !== expected) {
+      clearInterval(timer);
+      onGone();
+    }
+  }, 1000);
+  timer.unref();
 }
 
 const startedDirectly = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

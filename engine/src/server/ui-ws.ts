@@ -168,7 +168,7 @@ export class UiWsServer {
     this.bindIem(iem);
   }
 
-  /** 연주자 접속이 바뀌면 메인 화면을 잠시 모아서 한 번 새로 그립니다 */
+  /** 연주자 접속·폰 센드가 바뀌면 메인 화면을 0.15초 모아서 한 번 새로 그립니다 */
   private bindIem(iem: IemHub): void {
     iem.onChange(() => {
       if (this.iemBroadcastTimer || this.clients.size === 0) return;
@@ -226,7 +226,7 @@ export class UiWsServer {
       clearInterval(this.feedbackTimer);
       this.feedbackTimer = null;
     }
-    for (const client of this.clients) client.close();
+    for (const client of this.clients) client.terminate();
     this.clients.clear();
     if (!this.server) return;
     await new Promise<void>((resolve, reject) => {

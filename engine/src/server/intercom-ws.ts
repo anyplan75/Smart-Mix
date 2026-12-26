@@ -95,7 +95,7 @@ export class IntercomWsServer {
       this.heartbeatTimer = null;
     }
     for (const client of this.clients) {
-      client.socket.close();
+      client.socket.terminate();
     }
     this.clients.clear();
     if (!this.server) return;

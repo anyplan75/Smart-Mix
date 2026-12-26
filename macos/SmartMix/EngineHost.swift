@@ -13,22 +13,119 @@ final class EngineHost {
     private(set) var startedByApp = false
     private(set) var lastRecordPath = ""
 
+    /// 엔진이 여는 포트: 현장 화면 8080, 인터컴 9100, 화면 소켓 9101, 조명 9102
+    static let enginePorts: [UInt16] = [8080, 9100, 9101, 9102]
+    static let pidRecordName = "engine.pid"
+    static let stopPath = "/__smartmix/stop"
+
     func ensureRunning(completion: @escaping (Result<Void, Error>) -> Void) {
-        probe(url: Self.fieldURL) { [weak self] alive in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            if alive {
-                completion(.failure(EngineHostError.portBusy))
-                return
+            let cleared = self.clearOldEngine()
+            DispatchQueue.main.async {
+                if case .failure(let error) = cleared {
+                    self.writeStartRecord(result: "포트 사용 중", process: nil, extra: error.localizedDescription)
+                    completion(.failure(error))
+                    return
+                }
+                self.launch(completion: completion)
             }
-            do {
-                try self.startEngine()
-            } catch {
-                self.writeStartRecord(result: "시작 실패", process: nil, extra: error.localizedDescription)
-                completion(.failure(error))
-                return
-            }
-            self.waitUntilReady(url: Self.fieldURL, attempt: 0, completion: completion)
         }
+    }
+
+    private func launch(completion: @escaping (Result<Void, Error>) -> Void) {
+        do {
+            try startEngine()
+        } catch {
+            writeStartRecord(result: "시작 실패", process: nil, extra: error.localizedDescription)
+            completion(.failure(error))
+            return
+        }
+        waitUntilReady(url: Self.fieldURL, attempt: 0, completion: completion)
+    }
+
+    /// 지난 실행에서 남은 Smart Mix 엔진이 포트를 쥐고 있으면 끕니다.
+    /// 1) 엔진이 적어 둔 일회용 열쇠로 정지 요청 → 2) 같은 번호의 프로세스에 종료 신호 → 3) 그래도 남으면 알려 줌.
+    /// 다른 프로그램이 쓰는 포트는 건드리지 않습니다.
+    private func clearOldEngine() -> Result<Void, Error> {
+        if busyPorts().isEmpty { return .success(()) }
+        let record = readPidRecord()
+        if let record, !record.stopToken.isEmpty {
+            requestStop(token: record.stopToken)
+            if waitPortsFree(seconds: 6) { return .success(()) }
+        }
+        if let record {
+            let pids = [record.watchdogPid, record.enginePid].filter { $0 > 1 && kill($0, 0) == 0 }
+            pids.forEach { kill($0, SIGTERM) }
+            if !pids.isEmpty && waitPortsFree(seconds: 4) { return .success(()) }
+            pids.filter { kill($0, 0) == 0 }.forEach { kill($0, SIGKILL) }
+            if waitPortsFree(seconds: 2) { return .success(()) }
+        }
+        let busy = busyPorts()
+        return busy.isEmpty ? .success(()) : .failure(EngineHostError.portBusy(busy))
+    }
+
+    private struct PidRecord: Decodable {
+        let watchdogPid: Int32
+        let enginePid: Int32
+        let stopToken: String
+    }
+
+    /// 맥을 다시 켠 뒤라면 번호가 다른 프로그램에 다시 쓰였을 수 있어 버립니다
+    private func readPidRecord() -> PidRecord? {
+        guard let file = try? dataDirectory().appendingPathComponent(Self.pidRecordName),
+              let data = try? Data(contentsOf: file) else { return nil }
+        let bootDate = Date().addingTimeInterval(-ProcessInfo.processInfo.systemUptime)
+        let modified = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate]) as? Date
+        if let modified, modified < bootDate {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return try? JSONDecoder().decode(PidRecord.self, from: data)
+    }
+
+    private func requestStop(token: String) {
+        guard let url = URL(string: Self.stopPath, relativeTo: Self.fieldURL) else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 1.5
+        request.setValue(token, forHTTPHeaderField: "X-Smart-Mix-Stop-Token")
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+        _ = done.wait(timeout: .now() + 2)
+    }
+
+    private func waitPortsFree(seconds: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if busyPorts().isEmpty { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return busyPorts().isEmpty
+    }
+
+    func busyPorts() -> [UInt16] {
+        Self.enginePorts.filter { !Self.canListen(port: $0) }
+    }
+
+    /// 엔진(Node)과 같은 방식(SO_REUSEADDR, 0.0.0.0)으로 잠깐 열어 봅니다. 열리면 비어 있는 포트입니다
+    private static func canListen(port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: INADDR_ANY)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return bound == 0
     }
 
     func stopIfStartedByApp() {
@@ -110,6 +207,8 @@ final class EngineHost {
         env["SMART_MIX_DATA"] = data.path
         env["SMART_MIX_UI_DIST"] = uiDist.path
         env["CONSOLE_HUB_NO_OPEN"] = "1"
+        // 앱이 강제 종료돼도 감시기가 이 번호로 알아채고 엔진과 포트를 정리합니다
+        env["SMART_MIX_APP_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         process.environment = env
         let log = data.appendingPathComponent("logs/app-engine.log")
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -209,7 +308,7 @@ final class EngineHost {
 
 enum EngineHostError: LocalizedError {
     case missingBundle
-    case portBusy
+    case portBusy([UInt16])
     case engineExited
     case timeout
 
@@ -217,8 +316,9 @@ enum EngineHostError: LocalizedError {
         switch self {
         case .missingBundle:
             return "앱 안의 현장 엔진을 찾지 못했습니다. Smart Mix를 다시 설치해 주세요."
-        case .portBusy:
-            return "현장 화면 포트가 이미 사용 중입니다. 다른 Smart Mix나 현장 엔진을 끈 뒤 다시 열어 주세요."
+        case .portBusy(let ports):
+            let list = ports.map(String.init).joined(separator: "·")
+            return "현장 엔진 포트(\(list))를 다른 프로그램이 쓰고 있습니다. 그 프로그램(또는 예전 Smart Mix 엔진)을 끄거나 맥을 다시 시작한 뒤 열어 주세요."
         case .engineExited:
             return "앱 안의 현장 엔진이 바로 꺼졌습니다."
         case .timeout:

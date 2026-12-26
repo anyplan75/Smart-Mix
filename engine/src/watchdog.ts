@@ -8,11 +8,32 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const RESTART_DELAY_MS = 400;
+const CHILD_STOP_MS = 3500;
+/** 맥 앱이 다음 실행 때 이 엔진에게만 정지를 부탁할 수 있는 일회용 열쇠 */
+const STOP_TOKEN = randomBytes(24).toString('hex');
+
+/**
+ * 맥 앱이 강제 종료되면 감시기에 신호가 오지 않습니다.
+ * 앱이 알려 준 번호의 부모가 사라지면 엔진을 끄고 감시기도 끝냅니다.
+ */
+function watchApp(onGone: () => void): void {
+  const expected = Number(process.env.SMART_MIX_APP_PID);
+  if (!Number.isInteger(expected) || expected <= 1) return;
+  const timer = setInterval(() => {
+    if (process.ppid !== expected) {
+      clearInterval(timer);
+      onGone();
+    }
+  }, 1000);
+  timer.unref();
+}
 
 function engineRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -23,6 +44,23 @@ function logDir(): string {
   const custom = process.env.SMART_MIX_DATA?.trim();
   if (custom) return path.join(custom, 'logs');
   return path.join(engineRoot(), 'logs');
+}
+
+/** 맥 앱이 다음 실행 때 남은 옛 엔진을 찾을 수 있게 프로세스 번호를 적어 둡니다 */
+function pidFile(): string | null {
+  const custom = process.env.SMART_MIX_DATA?.trim();
+  return custom ? path.join(custom, 'engine.pid') : null;
+}
+
+async function writePidFile(enginePid: number | undefined): Promise<void> {
+  const file = pidFile();
+  if (!file) return;
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ watchdogPid: process.pid, enginePid: enginePid ?? 0, stopToken: STOP_TOKEN }), 'utf8');
+  } catch {
+    // 번호 파일을 못 써도 엔진은 켭니다
+  }
 }
 
 function todayName(): string {
@@ -75,8 +113,9 @@ async function main(): Promise<void> {
   const startEngine = () => {
     child = spawn(process.execPath, [hostScript], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
+      env: { ...process.env, SMART_MIX_PARENT_PID: String(process.pid), SMART_MIX_STOP_TOKEN: STOP_TOKEN },
     });
+    void writePidFile(child.pid);
     child.stdout?.on('data', (chunk: Buffer) => {
       process.stdout.write(chunk);
     });
@@ -96,28 +135,37 @@ async function main(): Promise<void> {
     });
   };
 
-  const shutdown = () => {
+  const finish = () => {
+    const file = pidFile();
+    if (file) rmSync(file, { force: true });
+    process.exit(0);
+  };
+
+  const shutdown = (reason: string) => {
     if (stopping) return;
     stopping = true;
-    void writeLog('정상 종료를 시작합니다. 콘솔 연결과 포트를 정리합니다.');
-    if (!child || child.killed) {
-      process.exit(0);
+    void writeLog(`정상 종료를 시작합니다(${reason}). 콘솔 연결과 포트를 정리합니다.`);
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      finish();
       return;
     }
-    child.kill('SIGTERM');
+    const running = child;
+    running.kill('SIGTERM');
+    // 엔진은 3초 안에 스스로 끝납니다. 그래도 남으면 강제로 끕니다
     const timer = setTimeout(() => {
-      child?.kill('SIGKILL');
-      process.exit(0);
-    }, 4000);
-    child.once('exit', () => {
+      running.kill('SIGKILL');
+      finish();
+    }, CHILD_STOP_MS);
+    running.once('exit', () => {
       clearTimeout(timer);
-      void writeLog('엔진을 안전하게 종료했습니다.');
-      process.exit(0);
+      void writeLog('엔진을 안전하게 종료했습니다.').finally(finish);
     });
   };
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(signal, () => shutdown(signal));
+  }
+  watchApp(() => shutdown('맥 앱 없음'));
 
   await writeLog('현장 감시기를 시작합니다.');
   startEngine();

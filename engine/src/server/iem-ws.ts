@@ -135,7 +135,7 @@ export class IemHub {
     this.engine = engine;
   }
 
-  /** 연주자 접속 수가 바뀌면 감독 화면을 새로 그리게 알립니다 */
+  /** 연주자 접속 수나 폰에서 바꾼 센드 값이 바뀌면 감독 화면을 새로 그리게 알립니다 */
   onChange(listener: () => void): void {
     this.changeListeners.push(listener);
   }
@@ -484,7 +484,9 @@ export class IemHub {
     });
   }
 
+  /** 센드·마스터가 바뀌면 그 버스 폰들과 감독 화면(UI_STATE)을 함께 새로 그립니다 */
   private async broadcastBus(busId: string): Promise<void> {
+    this.notifyChange();
     for (const client of this.clients) {
       if (client.sessionId && client.busId === busId) await this.sendMixer(client);
     }
@@ -748,6 +750,7 @@ export class IemWsServer {
 
   async stop(): Promise<void> {
     if (!this.server) return;
+    for (const client of this.server.clients) client.terminate();
     await new Promise<void>((resolve) => this.server?.close(() => resolve()));
     this.server = null;
   }
