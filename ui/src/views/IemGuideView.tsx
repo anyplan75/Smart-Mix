@@ -24,7 +24,6 @@ export function IemGuideView() {
   const { view } = useEngineSocket();
   const [showPin, setShowPin] = useState(false);
   const [enabledOnly, setEnabledOnly] = useState(false);
-  const performer = view.permissionMode === 'performer';
 
   useEffect(() => {
     const previous = document.title;
@@ -33,10 +32,6 @@ export function IemGuideView() {
       document.title = previous;
     };
   }, []);
-
-  useEffect(() => {
-    if (performer) setShowPin(false);
-  }, [performer]);
 
   const cards = useMemo(
     () => buildIemGuideCards(view.iemBuses, view.consoleState?.channels ?? {}),
@@ -69,7 +64,6 @@ export function IemGuideView() {
             <button
               type="button"
               data-testid="iem-guide-toggle-pin"
-              disabled={performer}
               onClick={() => setShowPin((prev) => !prev)}
               className="rounded-md bg-slate-700 px-4 text-sm disabled:opacity-50"
             >
@@ -98,16 +92,13 @@ export function IemGuideView() {
             같은 와이파이에서 들어올 내부망 주소를 찾지 못했습니다. 엔진 컴퓨터를 공연장 와이파이(192.168.x.x 등)에 연결한 뒤 다시 여세요.
           </p>
         ) : null}
-        {performer ? (
-          <p className="text-sm text-slate-400 print:hidden">연주자용 화면에서는 비밀번호를 볼 수 없습니다.</p>
-        ) : null}
         <p className="text-sm text-slate-400 print:text-slate-700">
           휴대폰을 같은 와이파이에 연결하고 QR을 찍은 뒤, 받은 비밀번호를 넣으면 자기 인이어만 조절할 수 있습니다.
         </p>
       </header>
       <main className="mx-auto mt-4 grid max-w-6xl gap-4 sm:grid-cols-2 lg:grid-cols-3 print:mt-0 print:grid-cols-2">
         {shown.map((card) => (
-          <IemGuideCardView key={card.busId} card={card} showPin={showPin && !performer} />
+          <IemGuideCardView key={card.busId} card={card} showPin={showPin} />
         ))}
         {view.connected && shown.length === 0 ? (
           <p className="text-sm text-slate-400" data-testid="iem-guide-empty">

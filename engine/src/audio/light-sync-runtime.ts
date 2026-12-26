@@ -105,6 +105,8 @@ export class LightSyncRuntime {
   /** 화면 스위치. 끄면 비상 차단처럼 바로 송신을 멈춥니다 */
   setUserEnabled(enabled: boolean): void {
     this.userStopped = !enabled;
+    // 사람이 직접 켜면 스타일 허용 여부와 관계없이 켭니다. 다음 스타일 전환 때 다시 스타일을 따릅니다
+    if (enabled) this.styleAllowsSync = true;
     this.applyEffectiveEnabled();
   }
 

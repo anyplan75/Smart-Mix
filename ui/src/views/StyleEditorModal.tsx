@@ -20,10 +20,12 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
   const [selectedId, setSelectedId] = useState(view.styles[0]?.id ?? 'worship');
   const [draft, setDraft] = useState<UiStyleDocument | null>(view.styleDoc);
   const requestedIdRef = useRef(selectedId);
-  const performer = view.permissionMode === 'performer';
 
   useEffect(() => {
     requestedIdRef.current = selectedId;
+    // 한 번 받은 문서는 바로 보여 줍니다. 엔진과 끊겨 있어도 고치고 저장(다시 연결되면 전달)할 수 있습니다
+    const cached = view.styleDocs[selectedId];
+    if (cached) setDraft(structuredClone(cached));
     send({ type: 'UI_LOAD_STYLE', styleId: selectedId });
   }, [selectedId, send]);
 
@@ -41,12 +43,11 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
   };
 
   const save = () => {
-    if (!draft || performer) return;
+    if (!draft) return;
     send({ type: 'UI_SAVE_STYLE', style: draft });
   };
 
   const clone = () => {
-    if (performer) return;
     const newId = `${selectedId}-copy-${Date.now().toString().slice(-4)}`;
     const sourceName = draft?.name ?? view.styles.find((style) => style.id === selectedId)?.name ?? selectedId;
     send({ type: 'UI_CLONE_STYLE', styleId: selectedId, newId, newName: `${sourceName} 복사` });
@@ -54,7 +55,6 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
   };
 
   const createNew = () => {
-    if (performer) return;
     const id = `custom-${Date.now().toString().slice(-6)}`;
     const style: UiStyleDocument = {
       id,
@@ -104,7 +104,6 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
         <div className="mt-4 flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={performer}
             data-testid="style-clone"
             className="rounded-md bg-amber-400 px-3 text-sm font-semibold text-black"
             onClick={clone}
@@ -113,7 +112,6 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
           </button>
           <button
             type="button"
-            disabled={performer}
             data-testid="style-create"
             className="rounded-md bg-cyan-400 px-3 text-sm font-semibold text-black"
             onClick={createNew}
@@ -130,8 +128,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
                 data-testid="style-name"
                 className="rounded-md border border-white/10 bg-[#0F1115] px-3"
                 value={draft.name}
-                disabled={performer}
-                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
               />
             </label>
             <label className="grid gap-1 text-sm">
@@ -139,8 +136,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
               <input
                 className="rounded-md border border-white/10 bg-[#0F1115] px-3"
                 value={draft.hint}
-                disabled={performer}
-                onChange={(event) => setDraft({ ...draft, hint: event.target.value })}
+                    onChange={(event) => setDraft({ ...draft, hint: event.target.value })}
               />
             </label>
 
@@ -151,8 +147,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
                   <input
                     className="rounded-md border border-white/10 bg-[#181B22] px-3"
                     value={rule.roles.join(', ')}
-                    disabled={performer}
-                    onChange={(event) =>
+                            onChange={(event) =>
                       updateRule(index, {
                         roles: event.target.value
                           .split(',')
@@ -171,8 +166,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
                       step={0.5}
                       className="rounded-md border border-white/10 bg-[#181B22] px-3"
                       value={rule.fader?.deltaDb ?? rule.fader?.offsetDb ?? 0}
-                      disabled={performer}
-                      onChange={(event) => {
+                                onChange={(event) => {
                         const value = Number(event.target.value);
                         const mode = rule.fader?.mode === 'relative' ? 'relative' : 'delta';
                         updateRule(index, {
@@ -192,8 +186,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
                       step={0.5}
                       className="rounded-md border border-white/10 bg-[#181B22] px-3"
                       value={rule.eq?.[0]?.deltaDb ?? 0}
-                      disabled={performer}
-                      onChange={(event) => {
+                                onChange={(event) => {
                         const deltaDb = Number(event.target.value);
                         const first = rule.eq?.[0] ?? { frequencyHz: 2500, deltaDb: 0, priority: 80 };
                         updateRule(index, { eq: [{ ...first, deltaDb }, ...(rule.eq?.slice(1) ?? [])] });
@@ -208,8 +201,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
                       step={0.5}
                       className="rounded-md border border-white/10 bg-[#181B22] px-3"
                       value={rule.sends?.[0]?.deltaDb ?? 0}
-                      disabled={performer}
-                      onChange={(event) => {
+                                onChange={(event) => {
                         const deltaDb = Number(event.target.value);
                         updateRule(index, { sends: [{ busIndex: 0, deltaDb }] });
                       }}
@@ -221,8 +213,7 @@ export function StyleEditorModal({ view, send, onClose }: StyleEditorModalProps)
 
             <button
               type="button"
-              disabled={performer}
-              data-testid="style-save"
+                data-testid="style-save"
               className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
               onClick={save}
             >

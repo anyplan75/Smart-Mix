@@ -80,6 +80,7 @@ import {
   createOscReceiver,
 } from './server/light-bridge.js';
 import { LightSyncLoop } from './audio/light-sync-loop.js';
+import { LightSyncRuntime } from './audio/light-sync-runtime.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
 import type { ConsoleKind } from '@console-ai-hub/shared';
@@ -499,6 +500,54 @@ describe('스타일 엔진', () => {
   it('기본 스타일 문서에 네 가지 이름이 있다', () => {
     const names = defaultStyleDocuments().map((item) => item.name);
     assert.deepEqual(names, ['찬양팀', '설교', '기도회', '영상 상영']);
+  });
+
+  it('스타일은 여러 채널을 동시에 페이드해서, 페이드 한 번 시간 안에 끝난다', async () => {
+    const rampMs = 400;
+    const mock = new MockXr16({ port: 11029 });
+    const adapter = new Xr16Adapter({ port: 11029, timeoutMs: 2000 });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-style-parallel-'));
+    const engine = new Stage1Engine({ adapter, styleRampMs: rampMs, stylesDir: dir });
+    await mock.start();
+    try {
+      await engine.start();
+      const roles = ['인도자', '보컬', '건반', '설교자'];
+      for (const [index, role] of roles.entries()) {
+        const channelId = `ch0${index + 1}`;
+        engine.assignRole(channelId, role);
+        await adapter.setChannelParam(channelId, 'faderDb', -10);
+      }
+      const started = Date.now();
+      const result = await engine.applyStyle('worship');
+      const elapsed = Date.now() - started;
+      assert.equal(result.status, 'APPLIED');
+      assert.match(result.summary, /찬양팀/);
+      // 하나씩 차례로 하면 움직인 채널 수 × 400ms가 걸립니다
+      assert.ok(elapsed < rampMs * 2.5, `스타일 적용 ${elapsed}ms`);
+    } finally {
+      await engine.stop();
+      await mock.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('조명 연동 화면 스위치', () => {
+  it('스타일 적용 전이라도 화면에서 켜면 켜지고, 끄면 꺼지며, 설교 스타일이 오면 다시 꺼진다', async () => {
+    const light = new LightSyncRuntime({ host: '127.0.0.1', wsPort: 19170, oscPort: 19171 });
+    await light.start();
+    try {
+      assert.equal(light.isEnabled(), false);
+      light.setUserEnabled(true);
+      assert.equal(light.isEnabled(), true);
+      light.setUserEnabled(false);
+      assert.equal(light.isEnabled(), false);
+      light.setUserEnabled(true);
+      light.applyStyleEnabled(false);
+      assert.equal(light.isEnabled(), false);
+    } finally {
+      await light.stop();
+    }
   });
 });
 

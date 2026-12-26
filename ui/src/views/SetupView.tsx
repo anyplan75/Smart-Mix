@@ -2,7 +2,10 @@
  * Copyright (c) 2026 anyplan. All Rights Reserved.
  * Proprietary and confidential.
  *
- * 콘솔 연결과 채널 역할, 화면 권한을 정하는 화면입니다.
+ * 설정 화면입니다. 탭 두 개로 나뉩니다.
+ * ① 기기 및 채널 역할: 위 두 칸(콘솔 연결 / 아이패드 빠른 접속 QR), 아래 채널 역할 표
+ * ② 개인 인이어(P2) QR 관리: 왼쪽 AUX 목록, 오른쪽 고른 AUX 설정
+ * 엔진과 잠시 끊겨도 역할 표는 고치고 [설정 저장]을 누를 수 있습니다. 다시 붙으면 저장이 전달됩니다.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -11,7 +14,8 @@ import { IEM_GUIDE_PATH, LIVE_ROLE_OPTIONS, type ChannelState } from '@console-a
 import { connectionLabel, copyText } from '../protocol.js';
 import type { EngineViewState } from '../useEngineSocket.js';
 import { IemSetupPanel } from './IemSetupPanel.js';
-import { IemPeoplePanel } from './IemPeoplePanel.js';
+
+export type SetupTab = 'main' | 'iem';
 
 const TARGETS = [
   { id: 'M32', name: 'M32' },
@@ -35,236 +39,254 @@ interface SetupRow {
 interface SetupViewProps {
   view: EngineViewState;
   send: (payload: unknown) => void;
+  tab: SetupTab;
+  onTab: (tab: SetupTab) => void;
 }
 
-export function SetupView({ view, send }: SetupViewProps) {
+export function SetupView({ view, send, tab, onTab }: SetupViewProps) {
+  const channels = useMemo(() => listChannels(view.consoleState?.channels), [view.consoleState]);
+  const safeTab: SetupTab = tab === 'iem' ? 'iem' : 'main';
+
+  return (
+    <div className="mx-auto flex max-w-7xl flex-col gap-2" data-testid="setup-view">
+      <div className="flex gap-2" role="tablist">
+        <SetupTabButton testId="setup-tab-main" active={safeTab === 'main'} onClick={() => onTab('main')}>
+          기기 및 채널 역할
+        </SetupTabButton>
+        <SetupTabButton testId="setup-tab-iem" active={safeTab === 'iem'} onClick={() => onTab('iem')}>
+          개인 인이어(P2) QR 관리
+        </SetupTabButton>
+      </div>
+      {safeTab === 'main' ? <DeviceAndRoles view={view} send={send} channels={channels} /> : null}
+      {safeTab === 'iem' ? (
+        <IemSetupPanel
+          buses={view.iemBuses}
+          connectedCount={view.iemConnectedCount}
+          channels={channels}
+          send={send}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function SetupTabButton({
+  testId,
+  active,
+  onClick,
+  children,
+}: {
+  testId: string;
+  active: boolean;
+  onClick: () => void;
+  children: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      data-testid={testId}
+      onClick={onClick}
+      className={`rounded-md px-4 text-sm ${active ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22] text-slate-200'}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function DeviceAndRoles({
+  view,
+  send,
+  channels,
+}: {
+  view: EngineViewState;
+  send: (payload: unknown) => void;
+  channels: ChannelState[];
+}) {
   const [target, setTarget] = useState(view.connectionTarget);
   const [host, setHost] = useState(view.connectionHost || '127.0.0.1');
-  const [rows, setRows] = useState<SetupRow[]>([]);
-  const performer = view.permissionMode === 'performer';
-  const [setupTab, setSetupTab] = useState<'main' | 'iem' | 'iemPeople'>('main');
-
-  const channels = useMemo(() => listChannels(view.consoleState?.channels), [view.consoleState]);
+  const [edits, setEdits] = useState<Record<string, Partial<SetupRow>>>({});
 
   useEffect(() => {
     setTarget(view.connectionTarget);
     setHost(view.connectionHost || '127.0.0.1');
   }, [view.connectionTarget, view.connectionHost]);
 
-  useEffect(() => {
-    setRows(
+  const baseRows = useMemo(
+    () =>
       channels.map((channel) => ({
         channelId: channel.channelId,
         name: channel.name,
         role: channel.role === 'other' ? '' : channel.role,
         recallSafe: channel.recallSafe,
       })),
-    );
-  }, [channels]);
+    [channels],
+  );
+  // 고친 칸은 엔진 값이 같아질 때까지 남겨서, 실시간 갱신이 와도 입력이 지워지지 않게 합니다
+  const rows = useMemo(() => baseRows.map((row) => ({ ...row, ...edits[row.channelId] })), [baseRows, edits]);
+
+  useEffect(() => {
+    setEdits((prev) => {
+      let changed = false;
+      const next: Record<string, Partial<SetupRow>> = {};
+      for (const [channelId, patch] of Object.entries(prev)) {
+        const base = baseRows.find((row) => row.channelId === channelId);
+        const left = Object.fromEntries(
+          Object.entries(patch).filter(([key, value]) => !base || base[key as keyof SetupRow] !== value),
+        ) as Partial<SetupRow>;
+        if (Object.keys(left).length !== Object.keys(patch).length) changed = true;
+        if (Object.keys(left).length > 0) next[channelId] = left;
+      }
+      return changed ? next : prev;
+    });
+  }, [baseRows]);
 
   const updateRow = (channelId: string, patch: Partial<SetupRow>) => {
-    setRows((prev) => prev.map((row) => (row.channelId === channelId ? { ...row, ...patch } : row)));
+    setEdits((prev) => ({ ...prev, [channelId]: { ...prev[channelId], ...patch } }));
   };
+  const editCount = Object.keys(edits).length;
+  const half = Math.ceil(rows.length / 2);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-testid="setup-tab-main"
-          onClick={() => setSetupTab('main')}
-          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'main' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
-        >
-          기기·역할
-        </button>
-        <button
-          type="button"
-          data-testid="setup-tab-iem"
-          onClick={() => setSetupTab('iem')}
-          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'iem' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
-        >
-          개인 인이어(P2) QR 관리
-        </button>
-        <button
-          type="button"
-          data-testid="setup-tab-iem-people"
-          onClick={() => setSetupTab('iemPeople')}
-          className={`rounded-md px-3 py-2 text-sm ${setupTab === 'iemPeople' ? 'bg-cyan-400 font-semibold text-black' : 'bg-[#181B22]'}`}
-        >
-          인이어 사용자·팀
-        </button>
-      </div>
-      {setupTab === 'iemPeople' ? (
-        <IemPeoplePanel
-          users={view.iemUsers}
-          devices={view.iemDevices}
-          teams={view.iemTeams}
-          cue={view.iemCue}
-          buses={view.iemBuses}
-          performer={performer}
-          lastSummary={view.lastSummary}
-          send={send}
-        />
-      ) : null}
-      {setupTab === 'iem' ? (
-        <IemSetupPanel
-          buses={view.iemBuses}
-          consoleHost={view.connectionHost}
-          connectedCount={view.iemConnectedCount}
-          channels={channels}
-          performer={performer}
-          send={send}
-        />
-      ) : null}
-      {setupTab === 'main' ? (
-        <>
-      <IpadAccessPanel httpUrl={view.ipadHttpUrl} wsUrl={view.intercomWsUrl} />
-      <section className="rounded-xl bg-[#181B22] p-4">
-        <h2 className="text-lg font-semibold text-cyan-300">콘솔 연결</h2>
-        <p className="mt-2 text-sm text-slate-300">
-          연결 상태: {connectionLabel(view.consoleState?.connection)}
-          {view.offlinePrep ? ' · 오프라인 준비 모드' : ''}
-        </p>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <label className="flex flex-col gap-1 text-sm">
-            기종
-            <select
-              value={target}
-              disabled={performer}
-              data-testid="setup-target"
-              onChange={(event) => setTarget(event.target.value)}
-              className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+    <>
+      <div className="grid gap-2 lg:grid-cols-2">
+        <section className="rounded-xl bg-[#181B22] p-3" data-testid="setup-connection">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-cyan-300">콘솔 연결</h2>
+            <p className="text-xs text-slate-400">
+              {connectionLabel(view.consoleState?.connection)}
+              {view.offlinePrep || !view.connected ? ' · 오프라인 준비 모드' : ''}
+            </p>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1 text-sm">
+              기종
+              <select
+                value={target}
+                data-testid="setup-target"
+                onChange={(event) => setTarget(event.target.value)}
+                className="rounded-md border border-white/10 bg-[#0F1115] px-3"
+              >
+                {TARGETS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              IP 주소
+              <input
+                value={host}
+                data-testid="setup-host"
+                onChange={(event) => setHost(event.target.value)}
+                className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+              />
+            </label>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="setup-connect"
+              onClick={() => send({ type: 'UI_CONNECT', target, host })}
+              className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
             >
-              {TARGETS.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            IP 주소
-            <input
-              value={host}
-              disabled={performer}
-              onChange={(event) => setHost(event.target.value)}
-              className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
-            />
-          </label>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={performer}
-            data-testid="setup-connect"
-            onClick={() => send({ type: 'UI_CONNECT', target, host })}
-            className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
-          >
-            연결
-          </button>
-          <button
-            type="button"
-            disabled={performer}
-            onClick={() => send({ type: 'UI_OFFLINE_PREP' })}
-            className="rounded-md bg-amber-400 px-4 text-sm font-semibold text-black"
-          >
-            오프라인 준비 모드
-          </button>
-        </div>
-      </section>
+              연결
+            </button>
+            <button
+              type="button"
+              data-testid="setup-offline"
+              onClick={() => send({ type: 'UI_OFFLINE_PREP' })}
+              className="rounded-md bg-amber-400 px-4 text-sm font-semibold text-black"
+            >
+              오프라인 준비 모드
+            </button>
+          </div>
+        </section>
+        <IpadAccessPanel httpUrl={view.ipadHttpUrl} wsUrl={view.intercomWsUrl} />
+      </div>
 
-      <section className="rounded-xl bg-[#181B22] p-4">
-        <h2 className="text-lg font-semibold text-amber-300">채널 역할 표</h2>
-        <p className="mt-1 text-sm text-slate-400">이름, 역할, 보호 잠금을 고친 뒤 저장하세요.</p>
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left text-sm">
-            <thead className="text-slate-400">
-              <tr>
-                <th className="px-2 py-2">채널</th>
-                <th className="px-2 py-2">이름</th>
-                <th className="px-2 py-2">역할 표찰</th>
-                <th className="px-2 py-2">보호 잠금</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.channelId} className="border-t border-white/10">
-                  <td className="px-2 py-2">{row.channelId}</td>
-                  <td className="px-2 py-2">
-                    <input
-                      value={row.name}
-                      disabled={performer}
-                      onChange={(event) => updateRow(row.channelId, { name: event.target.value })}
-                      className="min-h-11 w-full rounded-md border border-white/10 bg-[#0F1115] px-2"
-                    />
-                  </td>
-                  <td className="px-2 py-2">
-                    <select
-                      value={row.role}
-                      disabled={performer}
-                      onChange={(event) => updateRow(row.channelId, { role: event.target.value })}
-                      className="min-h-11 w-full rounded-md border border-white/10 bg-[#0F1115] px-2"
-                    >
-                      {LIVE_ROLE_OPTIONS.map((role) => (
-                        <option key={role || 'none'} value={role}>
-                          {role || '없음'}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-2 py-2">
-                    <label className="flex min-h-11 items-center gap-2">
+      <section className="rounded-xl bg-[#181B22] p-3" data-testid="setup-roles">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-amber-300">채널 역할 표</h2>
+            <p className="text-xs text-slate-400">이름·역할·보호 잠금을 고친 뒤 [설정 저장]을 누르세요.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {editCount > 0 ? (
+              <span className="text-sm text-amber-300" data-testid="setup-edit-count">
+                저장 안 한 채널 {editCount}개
+              </span>
+            ) : null}
+            <button
+              type="button"
+              data-testid="setup-save"
+              onClick={() => send({ type: 'UI_SAVE_SETUP', rows })}
+              className="rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
+            >
+              설정 저장
+            </button>
+          </div>
+        </div>
+        <div className="mt-2 grid gap-x-4 lg:grid-cols-2">
+          {[rows.slice(0, half), rows.slice(half)].map((part, index) => (
+            <table key={index} className="setup-table w-full text-left text-sm">
+              <thead className="text-xs text-slate-400">
+                <tr>
+                  <th className="w-12 px-1 py-1">채널</th>
+                  <th className="px-1 py-1">이름</th>
+                  <th className="px-1 py-1">역할</th>
+                  <th className="w-16 px-1 py-1 text-center">보호</th>
+                </tr>
+              </thead>
+              <tbody>
+                {part.map((row) => (
+                  <tr
+                    key={row.channelId}
+                    data-testid={`setup-row-${row.channelId}`}
+                    className={`border-t border-white/5 ${edits[row.channelId] ? 'bg-amber-400/5' : ''}`}
+                  >
+                    <td className="px-1 py-0.5 text-xs text-slate-400">{row.channelId.replace(/^ch/, '')}</td>
+                    <td className="px-1 py-0.5">
+                      <input
+                        value={row.name}
+                        data-testid={`setup-name-${row.channelId}`}
+                        onChange={(event) => updateRow(row.channelId, { name: event.target.value })}
+                        className="w-full rounded-md border border-white/10 bg-[#0F1115] px-2"
+                      />
+                    </td>
+                    <td className="px-1 py-0.5">
+                      <select
+                        value={row.role}
+                        data-testid={`setup-role-${row.channelId}`}
+                        onChange={(event) => updateRow(row.channelId, { role: event.target.value })}
+                        className="w-full rounded-md border border-white/10 bg-[#0F1115] px-2"
+                      >
+                        {LIVE_ROLE_OPTIONS.map((role) => (
+                          <option key={role || 'none'} value={role}>
+                            {role || '없음'}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-1 py-0.5 text-center">
                       <input
                         type="checkbox"
+                        aria-label={`${row.channelId} 보호 잠금`}
                         checked={row.recallSafe}
-                        disabled={performer}
+                        data-testid={`setup-safe-${row.channelId}`}
                         onChange={(event) => updateRow(row.channelId, { recallSafe: event.target.checked })}
-                        className="h-5 w-5"
                       />
-                      잠금
-                    </label>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <button
-          type="button"
-          disabled={performer}
-          onClick={() => send({ type: 'UI_SAVE_SETUP', rows })}
-          className="mt-3 rounded-md bg-cyan-400 px-4 text-sm font-semibold text-black"
-        >
-          설정 저장
-        </button>
-      </section>
-
-      <section className="rounded-xl bg-[#181B22] p-4">
-        <h2 className="text-lg font-semibold text-red-300">화면 권한</h2>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => send({ type: 'UI_SET_PERMISSION', mode: 'director' })}
-            className={`rounded-md px-4 text-sm font-semibold ${
-              view.permissionMode === 'director' ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-200'
-            }`}
-          >
-            감독용 (전체 제어)
-          </button>
-          <button
-            type="button"
-            onClick={() => send({ type: 'UI_SET_PERMISSION', mode: 'performer' })}
-            className={`rounded-md px-4 text-sm font-semibold ${
-              view.permissionMode === 'performer' ? 'bg-amber-400 text-black' : 'bg-[#0F1115] text-slate-200'
-            }`}
-          >
-            연주자용 (지정된 본인 모니터 출력만 조절)
-          </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ))}
         </div>
       </section>
-        </>
-      ) : null}
-    </div>
+    </>
   );
 }
 
@@ -273,7 +295,7 @@ function listChannels(channels: Record<string, ChannelState> | undefined): Chann
   return Object.values(channels).sort((a, b) => a.channelId.localeCompare(b.channelId));
 }
 
-/** 아이패드가 스캔하거나 복사할 현장 주소를 보여 줍니다 */
+/** 아이패드가 스캔하거나 복사할 현장 주소를 작게 보여 줍니다 */
 function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string }) {
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState('');
@@ -286,7 +308,7 @@ function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string })
     let cancelled = false;
     void QRCode.toDataURL(httpUrl, {
       margin: 1,
-      width: 220,
+      width: 240,
       color: { dark: '#0F1115', light: '#F8FAFC' },
     }).then((url) => {
       if (!cancelled) setQr(url);
@@ -298,43 +320,30 @@ function IpadAccessPanel({ httpUrl, wsUrl }: { httpUrl: string; wsUrl: string })
 
   const copy = async (label: string, value: string) => {
     if (!value) return;
-    setCopied((await copyText(value)) ? label : '복사하지 못했습니다');
+    setCopied((await copyText(value)) ? `${label}를 복사했습니다` : '복사하지 못했습니다');
   };
 
   return (
-    <section className="rounded-xl bg-[#181B22] p-4" data-testid="ipad-access">
-      <h2 className="text-lg font-semibold text-cyan-300">아이패드 빠른 접속</h2>
-      <p className="mt-1 text-sm text-slate-400">
-        같은 와이파이에서 아래 주소를 열거나 QR을 찍으세요. 사파리에서 홈 화면에 추가하면 전체 화면으로 쓸 수 있습니다.
-      </p>
-      <div className="mt-3 flex flex-col gap-4 md:flex-row md:items-start">
-        {qr ? (
-          <img src={qr} alt="아이패드 접속 QR" data-testid="ipad-qr" className="h-44 w-44 rounded-md bg-white p-2" />
-        ) : (
-          <p className="text-sm text-slate-400">주소를 아직 받지 못했습니다.</p>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <AddressRow
-            label="화면 주소"
-            value={httpUrl}
-            testId="ipad-http"
-            onCopy={() => void copy('화면 주소', httpUrl)}
-          />
-          <AddressRow
-            label="인터컴 주소"
-            value={wsUrl}
-            testId="ipad-ws"
-            onCopy={() => void copy('인터컴 주소', wsUrl)}
-          />
-          {copied ? <p className="text-sm text-cyan-300">{copied}를 복사했습니다.</p> : null}
-          <a
-            href={IEM_GUIDE_PATH}
-            data-testid="ipad-open-iem-guide"
-            className="flex min-h-11 w-fit items-center rounded-md bg-[#0F1115] px-3 text-sm text-cyan-300"
-          >
-            개인 인이어(P2) QR 안내 페이지 열기
+    <section className="flex gap-3 rounded-xl bg-[#181B22] p-3" data-testid="ipad-access">
+      {qr ? (
+        <img src={qr} alt="아이패드 접속 QR" data-testid="ipad-qr" className="h-28 w-28 shrink-0 rounded-md bg-white p-1" />
+      ) : (
+        <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-md bg-[#0F1115] text-xs text-slate-500">
+          주소 확인 중
+        </div>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-cyan-300">아이패드 빠른 접속</h2>
+          <a href={IEM_GUIDE_PATH} data-testid="ipad-open-iem-guide" className="text-xs text-cyan-300 underline">
+            인이어 QR 안내 페이지
           </a>
         </div>
+        <AddressRow label="화면" value={httpUrl} testId="ipad-http" onCopy={() => void copy('화면 주소', httpUrl)} />
+        <AddressRow label="인터컴" value={wsUrl} testId="ipad-ws" onCopy={() => void copy('인터컴 주소', wsUrl)} />
+        <p className="text-xs text-slate-400" data-testid="ipad-copied">
+          {copied || '같은 와이파이에서 QR을 찍거나 주소를 여세요.'}
+        </p>
       </div>
     </section>
   );
@@ -352,21 +361,19 @@ function AddressRow({
   onCopy: () => void;
 }) {
   return (
-    <div>
-      <p className="text-sm text-slate-400">{label}</p>
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <code data-testid={testId} className="rounded-md bg-[#0F1115] px-3 py-2 text-sm text-slate-100">
-          {value || '확인 중'}
-        </code>
-        <button
-          type="button"
-          data-testid={`${testId}-copy`}
-          onClick={onCopy}
-          className="rounded-md bg-cyan-400 px-3 py-2 text-sm font-semibold text-black"
-        >
-          복사
-        </button>
-      </div>
+    <div className="flex items-center gap-2">
+      <span className="w-12 shrink-0 text-xs text-slate-400">{label}</span>
+      <code data-testid={testId} className="min-w-0 flex-1 truncate rounded-md bg-[#0F1115] px-2 py-1.5 text-xs text-slate-100">
+        {value || '확인 중'}
+      </code>
+      <button
+        type="button"
+        data-testid={`${testId}-copy`}
+        onClick={onCopy}
+        className="shrink-0 rounded-md bg-cyan-400 px-3 text-xs font-semibold text-black"
+      >
+        복사
+      </button>
     </div>
   );
 }

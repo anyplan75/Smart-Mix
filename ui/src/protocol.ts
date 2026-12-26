@@ -18,8 +18,6 @@ import type {
 export const UI_WS_PORT = 9101;
 export const RECONNECT_MS = 2000;
 
-export type PermissionMode = 'director' | 'performer';
-
 export interface UiLogEntry {
   id: string;
   timestamp: number;
@@ -42,7 +40,6 @@ export interface UiStateMessage {
   lastSnapshotId: string | null;
   currentStyleId: string;
   offlinePrep: boolean;
-  permissionMode: PermissionMode;
   connectionTarget: string;
   connectionHost: string;
   lanHost?: string;

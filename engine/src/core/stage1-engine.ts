@@ -58,8 +58,6 @@ interface Afs2Adapter extends BaseConsoleAdapter {
   getAfs2Enabled(): Promise<boolean>;
 }
 
-export type PermissionMode = 'director' | 'performer';
-
 export interface UiLogEntry {
   id: string;
   timestamp: number;
@@ -119,7 +117,6 @@ export class Stage1Engine {
   private liveLock = false;
   private currentStyleId = 'default';
   private offlinePrep = false;
-  private permissionMode: PermissionMode = 'director';
   private connectionTarget = 'MOCK_XR16';
   private connectionHost = '127.0.0.1';
   private readonly pending = new Map<string, PendingAction>();
@@ -341,18 +338,6 @@ export class Stage1Engine {
     this.pushLog(enabled ? '오프라인 준비 모드로 바꿨습니다' : '오프라인 준비 모드를 해제했습니다', 'INFO');
   }
 
-  getPermissionMode(): PermissionMode {
-    return this.permissionMode;
-  }
-
-  setPermissionMode(mode: PermissionMode): void {
-    this.permissionMode = mode;
-    this.pushLog(
-      mode === 'director' ? '감독용 전체 제어로 바꿨습니다' : '연주자용 화면으로 바꿨습니다',
-      'INFO',
-    );
-  }
-
   getConnectionTarget(): string {
     return this.connectionTarget;
   }
@@ -433,9 +418,6 @@ export class Stage1Engine {
     options: { confirmed?: boolean; manual?: boolean } = {},
   ): Promise<CommandResultMessage> {
     const cmdId = `ui-${Date.now()}`;
-    if (this.permissionMode === 'performer' && param !== 'faderDb') {
-      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
-    }
     const state = await this.getUiState();
     const channel = state.channels[channelId];
     if (!channel) {
@@ -486,9 +468,6 @@ export class Stage1Engine {
     value: DetailValue,
   ): Promise<CommandResultMessage> {
     const cmdId = `ui-detail-${Date.now()}`;
-    if (this.permissionMode === 'performer') {
-      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
-    }
     const adapter = this.detailAdapter();
     if (!adapter) {
       return this.result(cmdId, 'FAILED', '이 연결기는 세부 값을 다루지 못합니다', false);
@@ -604,9 +583,6 @@ export class Stage1Engine {
 
   async setAfs2Enabled(enabled: boolean): Promise<CommandResultMessage> {
     const cmdId = `ui-afs2-${Date.now()}`;
-    if (this.permissionMode === 'performer') {
-      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 이 조작을 할 수 없습니다', false);
-    }
     const adapter = this.afs2Adapter();
     if (!adapter) {
       return this.result(cmdId, 'FAILED', '이 기기에는 자동 되울림 억제(AFS2)가 없습니다', false);
@@ -665,9 +641,6 @@ export class Stage1Engine {
     } catch {
       return this.result(cmdId, 'FAILED', `없는 스타일입니다: ${styleId}`, false);
     }
-    if (this.permissionMode === 'performer') {
-      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 스타일을 바꿀 수 없습니다', false);
-    }
     if (this.liveLock && !confirmed) {
       this.rememberPending({ cmdId, kind: 'style', styleId });
       return this.result(cmdId, 'NEED_CONFIRM', `${card.name} 스타일로 바꾸려면 확인이 필요합니다`, false, true);
@@ -709,9 +682,6 @@ export class Stage1Engine {
     rows: Array<{ channelId: string; name: string; role: string; recallSafe: boolean }>,
   ): Promise<CommandResultMessage> {
     const cmdId = `ui-setup-${Date.now()}`;
-    if (this.permissionMode === 'performer') {
-      return this.result(cmdId, 'FAILED', '연주자용 화면에서는 역할 표를 저장할 수 없습니다', false);
-    }
     for (const row of rows) {
       const channel = this.state?.channels[row.channelId];
       if (!channel) continue;

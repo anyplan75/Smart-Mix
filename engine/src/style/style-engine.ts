@@ -371,14 +371,16 @@ export class StyleEngine {
   ): Promise<StyleApplyResult> {
     const plan = this.plan(state, style, options.now);
     const durationMs = options.durationMs;
-    let changed = 0;
-
-    for (const target of plan.channels) {
-      const channel = state.channels[target.channelId];
-      if (!channel) continue;
-      const applied = await applyPlannedChannel(adapter, state, channel, target, durationMs);
-      if (applied) changed += 1;
-    }
+    // 채널을 하나씩 차례로 페이드하면 16채널에 20초 넘게 걸려 화면 단추가 그동안 멈춥니다.
+    // 모든 채널을 동시에 페이드해서 전체가 한 번의 페이드 시간 안에 끝나게 합니다.
+    const results = await Promise.all(
+      plan.channels.map((target) => {
+        const channel = state.channels[target.channelId];
+        if (!channel) return Promise.resolve(false);
+        return applyPlannedChannel(adapter, state, channel, target, durationMs);
+      }),
+    );
+    const changed = results.filter(Boolean).length;
 
     return { changed, skippedChannelIds: plan.skippedChannelIds };
   }

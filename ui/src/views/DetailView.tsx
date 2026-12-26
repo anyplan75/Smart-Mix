@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { ChannelState, ConsoleState, EqBandState } from '@console-ai-hub/shared';
 import type { EngineViewState } from '../useEngineSocket.js';
+import { useSliderValue } from '../components/useSliderValue.js';
 
 type DetailKind =
   | { kind: 'eq'; band: number; field: 'frequencyHz' | 'gainDb' | 'q' | 'enabled' }
@@ -29,25 +30,39 @@ const EQ_MAX_DB = 15;
 const EQ_MIN_Q = 0.3;
 const EQ_MAX_Q = 10;
 
+export interface DetailUiState {
+  selectedId: string;
+  bankIndex: number;
+  panelTab: PanelTab;
+}
+
+export const DEFAULT_DETAIL_UI: DetailUiState = { selectedId: 'ch01', bankIndex: 0, panelTab: 'input' };
+
 interface DetailViewProps {
   view: EngineViewState;
   send: (payload: unknown) => void;
+  /** 고른 하위 탭·채널·뱅크는 App이 들고 있어서, 실시간 갱신이나 탭 이동 뒤에도 그대로 남습니다 */
+  ui: DetailUiState;
+  onUi: (patch: Partial<DetailUiState>) => void;
 }
 
-export function DetailView({ view, send }: DetailViewProps) {
+const PANEL_TABS: Array<{ id: PanelTab; label: string }> = [
+  { id: 'input', label: '입력/필터' },
+  { id: 'eq', label: '음색 보정(EQ)' },
+  { id: 'dynamics', label: '다이나믹스' },
+  { id: 'sends', label: '보조 출력(Sends)' },
+];
+
+export function DetailView({ view, send, ui, onUi }: DetailViewProps) {
   const state = view.consoleState;
-  const performer = view.permissionMode === 'performer';
   const channels = useMemo(() => listChannels(state), [state]);
-  const [selectedId, setSelectedId] = useState('ch01');
-  const [bankIndex, setBankIndex] = useState(0);
-  const [panelTab, setPanelTab] = useState<PanelTab>('input');
 
   const channelCount = state?.capabilities.channelCount ?? 0;
   const bankCount = Math.max(1, Math.ceil(channelCount / BANK_SIZE));
-  const safeBank = Math.min(bankIndex, bankCount - 1);
+  const safeBank = Math.min(ui.bankIndex, bankCount - 1);
   const bankStart = safeBank * BANK_SIZE;
   const bankChannels = channels.slice(bankStart, bankStart + BANK_SIZE);
-  const selected = channels.find((item) => item.channelId === selectedId) ?? channels[0] ?? null;
+  const selected = channels.find((item) => item.channelId === ui.selectedId) ?? channels[0] ?? null;
   const showAfs2 = Boolean(state?.capabilities.hasFeedbackSuppressor);
 
   if (!state) {
@@ -60,81 +75,63 @@ export function DetailView({ view, send }: DetailViewProps) {
   }
 
   return (
-    <div className="detail-view flex flex-col gap-3" data-testid="detail-view">
-      <p className="text-sm text-slate-400" data-testid="detail-device-summary">
-        채널 {channelCount}개 · EQ {state.capabilities.eqBandCount}밴드 · 보조 출력{' '}
-        {state.capabilities.busCount}개
-        {showAfs2 ? ' · 자동 되울림 억제 있음' : ' · 자동 되울림 억제 없음'}
-      </p>
-
-      {showAfs2 ? (
-        <section
-          className="rounded-xl bg-[#181B22] p-4"
-          data-testid="afs2-panel"
-        >
-          <h2 className="text-lg font-semibold text-amber-300">자동 되울림 억제(AFS2)</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            마이크에서 나는 하울링(삐 소리)을 자동으로 줄입니다. 이 기기에만 있는 기능입니다.
-          </p>
-          <button
-            type="button"
-            disabled={performer}
-            data-testid="afs2-toggle"
-            onClick={() => send({ type: 'UI_SET_AFS2', enabled: !view.afs2Enabled })}
-            className={`mt-3 min-h-11 rounded-md px-4 text-sm font-semibold ${
-              view.afs2Enabled ? 'bg-emerald-400 text-black' : 'bg-[#0F1115] text-slate-100'
-            }`}
-          >
-            {view.afs2Enabled ? 'AFS2 켜짐' : 'AFS2 꺼짐'}
-          </button>
-        </section>
-      ) : null}
-
-      {selected ? (
-        <section className="rounded-xl bg-[#181B22] p-4" data-testid="detail-selected-panel">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold text-cyan-300">
-              선택된 채널: {selected.name} ({selected.channelId})
+    <div className="detail-view flex h-full min-h-0 flex-col gap-2" data-testid="detail-view">
+      <section
+        className="flex min-h-0 shrink-0 basis-[45%] flex-col rounded-xl bg-[#181B22] p-3"
+        data-testid="detail-selected-panel"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="truncate text-base font-semibold text-cyan-300" data-testid="detail-selected-name">
+              선택된 채널: {selected ? `${selected.name} (${selected.channelId})` : '없음'}
+              {selected ? (
+                <span className="ml-2 text-sm font-normal text-slate-400">
+                  페이더 {selected.faderDb.toFixed(1)} dB{selected.mute ? ' · 음소거 중' : ''}
+                </span>
+              ) : null}
             </h2>
-            <p className="text-sm text-slate-400">
-              페이더 {selected.faderDb.toFixed(1)} dB
-              {selected.mute ? ' · 음소거 중' : ''}
+            <p className="text-xs text-slate-500" data-testid="detail-device-summary">
+              채널 {channelCount}개 · EQ {state.capabilities.eqBandCount}밴드 · 보조 출력 {state.capabilities.busCount}개
+              {showAfs2 ? ' · 자동 되울림 억제 있음' : ' · 자동 되울림 억제 없음'}
             </p>
           </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <TabChip active={panelTab === 'input'} onClick={() => setPanelTab('input')}>
-              입력/필터
+          {showAfs2 ? (
+            <button
+              type="button"
+              data-testid="afs2-toggle"
+              title="마이크에서 나는 하울링(삐 소리)을 자동으로 줄입니다"
+              onClick={() => send({ type: 'UI_SET_AFS2', enabled: !view.afs2Enabled })}
+              className={`rounded-md px-3 text-sm font-semibold ${
+                view.afs2Enabled ? 'bg-emerald-400 text-black' : 'bg-[#0F1115] text-slate-100'
+              }`}
+            >
+              {view.afs2Enabled ? 'AFS2 켜짐' : 'AFS2 꺼짐'}
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2" role="tablist">
+          {PANEL_TABS.map((item) => (
+            <TabChip
+              key={item.id}
+              testId={`detail-tab-${item.id}`}
+              active={ui.panelTab === item.id}
+              onClick={() => onUi({ panelTab: item.id })}
+            >
+              {item.label}
             </TabChip>
-            <TabChip active={panelTab === 'eq'} onClick={() => setPanelTab('eq')}>
-              음색 보정(EQ)
-            </TabChip>
-            <TabChip active={panelTab === 'dynamics'} onClick={() => setPanelTab('dynamics')}>
-              다이나믹스
-            </TabChip>
-            <TabChip active={panelTab === 'sends'} onClick={() => setPanelTab('sends')}>
-              보조 출력(Sends)
-            </TabChip>
-          </div>
-          <div className="mt-4">
-            {panelTab === 'input' ? (
-              <InputPanel channel={selected} disabled={performer} send={send} />
-            ) : null}
-            {panelTab === 'eq' ? (
-              <EqPanel channel={selected} disabled={performer} send={send} />
-            ) : null}
-            {panelTab === 'dynamics' ? (
-              <DynamicsPanel channel={selected} disabled={performer} send={send} />
-            ) : null}
-            {panelTab === 'sends' ? (
-              <SendsPanel channel={selected} disabled={performer} send={send} />
-            ) : null}
-          </div>
-        </section>
-      ) : null}
+          ))}
+        </div>
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1" data-testid="detail-panel-body">
+          {selected && ui.panelTab === 'input' ? <InputPanel key={selected.channelId} channel={selected} send={send} /> : null}
+          {selected && ui.panelTab === 'eq' ? <EqPanel key={selected.channelId} channel={selected} send={send} /> : null}
+          {selected && ui.panelTab === 'dynamics' ? <DynamicsPanel key={selected.channelId} channel={selected} send={send} /> : null}
+          {selected && ui.panelTab === 'sends' ? <SendsPanel key={selected.channelId} channel={selected} send={send} /> : null}
+        </div>
+      </section>
 
-      <section className="rounded-xl bg-[#181B22] p-4" data-testid="mixer-bank">
+      <section className="flex min-h-0 flex-1 flex-col rounded-xl bg-[#181B22] p-3" data-testid="mixer-bank">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold text-amber-300">전체 채널 믹서</h2>
+          <h2 className="text-base font-semibold text-amber-300">전체 채널 믹서</h2>
           <div className="flex flex-wrap gap-2">
             {Array.from({ length: bankCount }, (_, index) => {
               const from = index * BANK_SIZE + 1;
@@ -144,8 +141,8 @@ export function DetailView({ view, send }: DetailViewProps) {
                   key={from}
                   type="button"
                   data-testid={`bank-${from}-${to}`}
-                  onClick={() => setBankIndex(index)}
-                  className={`min-h-11 rounded-md px-3 text-sm ${
+                  onClick={() => onUi({ bankIndex: index })}
+                  className={`rounded-md px-3 text-sm ${
                     safeBank === index ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-200'
                   }`}
                 >
@@ -155,15 +152,14 @@ export function DetailView({ view, send }: DetailViewProps) {
             })}
           </div>
         </div>
-        <div className="mixer-strips mt-4">
+        <div className="mixer-strips mt-2 min-h-0 flex-1">
           {bankChannels.map((channel) => (
             <MixerStrip
               key={channel.channelId}
               channel={channel}
               meter={view.meters[channel.channelId] ?? -90}
               selected={selected?.channelId === channel.channelId}
-              disabled={performer}
-              onSelect={() => setSelectedId(channel.channelId)}
+              onSelect={() => onUi({ selectedId: channel.channelId })}
               onFader={(value) =>
                 send({
                   type: 'UI_SET_PARAM',
@@ -190,11 +186,9 @@ export function DetailView({ view, send }: DetailViewProps) {
 
 function InputPanel({
   channel,
-  disabled,
   send,
 }: {
   channel: ChannelState;
-  disabled: boolean;
   send: (payload: unknown) => void;
 }) {
   return (
@@ -207,7 +201,6 @@ function InputPanel({
         step={0.5}
         value={channel.gainDb}
         unit="dB"
-        disabled={disabled}
         onCommit={(value) =>
           send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'gainDb', value })
         }
@@ -220,7 +213,6 @@ function InputPanel({
         step={1}
         value={channel.hpfHz}
         unit="Hz"
-        disabled={disabled}
         onCommit={(value) =>
           send({ type: 'UI_SET_PARAM', channelId: channel.channelId, param: 'hpfHz', value })
         }
@@ -231,17 +223,18 @@ function InputPanel({
 
 function EqPanel({
   channel,
-  disabled,
   send,
 }: {
   channel: ChannelState;
-  disabled: boolean;
   send: (payload: unknown) => void;
 }) {
   const [localEq, setLocalEq] = useState<EqBandState[] | null>(null);
   const bands = localEq ?? channel.eq;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragBand = useRef<number | null>(null);
+  useEffect(() => {
+    if (dragBand.current === null) setLocalEq(null);
+  }, [channel.eq]);
   const [size, setSize] = useState({ width: 800, height: 280 });
   const plot = plotArea(size);
 
@@ -278,7 +271,6 @@ function EqPanel({
   };
 
   const onPointer = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (disabled) return;
     const point = pointerInPlot(event);
     if (!point) return;
     if (event.type === 'pointerdown') {
@@ -301,12 +293,11 @@ function EqPanel({
       dragBand.current = null;
       const changed = nextBands[index];
       if (changed) commitBand(index, changed);
-      setLocalEq(null);
+      window.setTimeout(() => setLocalEq(null), 1500);
     }
   };
 
   const onWheel = (event: React.WheelEvent<SVGSVGElement>) => {
-    if (disabled) return;
     event.preventDefault();
     const point = pointerInPlot(event);
     if (!point) return;
@@ -403,7 +394,6 @@ function EqPanel({
               step={0.1}
               value={band.q}
               unit=""
-              disabled={disabled}
               onCommit={(value) =>
                 sendDetail(send, channel.channelId, { kind: 'eq', band: index, field: 'q' }, value)
               }
@@ -417,11 +407,9 @@ function EqPanel({
 
 function DynamicsPanel({
   channel,
-  disabled,
   send,
 }: {
   channel: ChannelState;
-  disabled: boolean;
   send: (payload: unknown) => void;
 }) {
   const gate = channel.gate ?? { enabled: false, thresholdDb: -40, rangeDb: 20 };
@@ -432,7 +420,6 @@ function DynamicsPanel({
           <h3 className="font-semibold text-cyan-300">압축기(컴프레서)</h3>
           <button
             type="button"
-            disabled={disabled}
             data-testid="comp-toggle"
             onClick={() =>
               sendDetail(send, channel.channelId, { kind: 'comp', field: 'enabled' }, !channel.compressor.enabled)
@@ -452,7 +439,6 @@ function DynamicsPanel({
           step={0.5}
           value={channel.compressor.thresholdDb}
           unit="dB"
-          disabled={disabled}
           onCommit={(value) =>
             sendDetail(send, channel.channelId, { kind: 'comp', field: 'thresholdDb' }, value)
           }
@@ -465,7 +451,6 @@ function DynamicsPanel({
           step={0.1}
           value={channel.compressor.ratio}
           unit=":1"
-          disabled={disabled}
           onCommit={(value) =>
             sendDetail(send, channel.channelId, { kind: 'comp', field: 'ratio' }, value)
           }
@@ -476,7 +461,6 @@ function DynamicsPanel({
           <h3 className="font-semibold text-amber-300">게이트</h3>
           <button
             type="button"
-            disabled={disabled}
             data-testid="gate-toggle"
             onClick={() =>
               sendDetail(send, channel.channelId, { kind: 'gate', field: 'enabled' }, !gate.enabled)
@@ -496,7 +480,6 @@ function DynamicsPanel({
           step={0.5}
           value={gate.thresholdDb}
           unit="dB"
-          disabled={disabled}
           onCommit={(value) =>
             sendDetail(send, channel.channelId, { kind: 'gate', field: 'thresholdDb' }, value)
           }
@@ -509,7 +492,6 @@ function DynamicsPanel({
           step={0.5}
           value={gate.rangeDb}
           unit="dB"
-          disabled={disabled}
           onCommit={(value) =>
             sendDetail(send, channel.channelId, { kind: 'gate', field: 'rangeDb' }, value)
           }
@@ -521,11 +503,9 @@ function DynamicsPanel({
 
 function SendsPanel({
   channel,
-  disabled,
   send,
 }: {
   channel: ChannelState;
-  disabled: boolean;
   send: (payload: unknown) => void;
 }) {
   return (
@@ -543,7 +523,6 @@ function SendsPanel({
             step={0.5}
             value={item.levelDb}
             unit="dB"
-            disabled={disabled}
             onCommit={(value) =>
               sendDetail(send, channel.channelId, { kind: 'send', busIndex: item.busIndex, field: 'levelDb' }, value)
             }
@@ -561,7 +540,6 @@ function MixerStrip({
   channel,
   meter,
   selected,
-  disabled,
   onSelect,
   onFader,
   onMute,
@@ -569,57 +547,46 @@ function MixerStrip({
   channel: ChannelState;
   meter: number;
   selected: boolean;
-  disabled: boolean;
   onSelect: () => void;
   onFader: (value: number) => void;
   onMute: () => void;
 }) {
-  const [local, setLocal] = useState<number | null>(null);
-  const value = local ?? channel.faderDb;
+  const slider = useSliderValue(channel.faderDb, onFader);
   const meterHeight = Math.max(4, Math.min(100, ((meter + 60) / 70) * 100));
 
   return (
     <article
       data-testid={`strip-${channel.channelId}`}
-      className={`flex min-w-0 flex-col items-center rounded-lg bg-[#0F1115] p-2 ${
+      className={`flex min-h-0 min-w-0 flex-col items-center rounded-lg bg-[#0F1115] p-1.5 ${
         selected ? 'border-2 border-cyan-400' : 'border border-white/10'
       }`}
     >
-      <p className="text-xs font-semibold text-cyan-300">{channel.name}</p>
-      <div className="mt-2 flex h-28 items-end gap-1">
-        <div className="relative h-28 w-3 overflow-hidden rounded bg-slate-800" data-testid={`meter-${channel.channelId}`}>
+      <p className="w-full truncate text-center text-xs font-semibold text-cyan-300">{channel.name}</p>
+      <div className="mt-1 flex min-h-0 flex-1 items-stretch gap-1">
+        <div className="relative w-3 overflow-hidden rounded bg-slate-800" data-testid={`meter-${channel.channelId}`}>
           <div
             className="absolute bottom-0 w-full bg-emerald-400"
             style={{ height: `${meterHeight}%` }}
           />
         </div>
         <input
-          className="fader touch-lock"
+          className="fader fader-fill touch-lock"
           data-testid={`detail-fader-${channel.channelId}`}
           type="range"
           min={FADER_MIN}
           max={FADER_MAX}
           step={0.5}
-          value={value}
-          disabled={disabled}
-          onChange={(event) => setLocal(Number(event.target.value))}
-          onPointerUp={() => {
-            if (local === null) return;
-            onFader(local);
-            setLocal(null);
-          }}
-          onPointerCancel={() => setLocal(null)}
+          {...slider.inputProps}
         />
       </div>
       <p className="mt-1 text-xs" data-testid={`detail-fader-db-${channel.channelId}`}>
-        {value.toFixed(1)} dB
+        {slider.shown.toFixed(1)} dB
       </p>
       <button
         type="button"
-        disabled={disabled}
         data-testid={`detail-mute-${channel.channelId}`}
         onClick={onMute}
-        className={`mt-2 w-full rounded-md text-xs font-semibold ${
+        className={`mt-1 w-full rounded-md text-xs font-semibold ${
           channel.mute ? 'bg-red-500 text-white' : 'bg-slate-700 text-slate-100'
         }`}
       >
@@ -629,7 +596,7 @@ function MixerStrip({
         type="button"
         data-testid={`detail-sel-${channel.channelId}`}
         onClick={onSelect}
-        className={`mt-2 w-full rounded-md text-xs font-semibold ${
+        className={`mt-1 w-full rounded-md text-xs font-semibold ${
           selected ? 'bg-cyan-400 text-black' : 'bg-slate-700 text-slate-100'
         }`}
       >
@@ -647,7 +614,6 @@ function ValueSlider({
   step,
   value,
   unit,
-  disabled,
   onCommit,
 }: {
   label: string;
@@ -657,11 +623,10 @@ function ValueSlider({
   step: number;
   value: number;
   unit: string;
-  disabled: boolean;
   onCommit: (value: number) => void;
 }) {
-  const [local, setLocal] = useState<number | null>(null);
-  const shown = local ?? value;
+  const slider = useSliderValue(value, onCommit);
+  const shown = slider.shown;
   return (
     <label className="flex flex-col gap-1 text-sm">
       <span>
@@ -675,15 +640,7 @@ function ValueSlider({
         min={min}
         max={max}
         step={step}
-        value={shown}
-        disabled={disabled}
-        onChange={(event) => setLocal(Number(event.target.value))}
-        onPointerUp={() => {
-          if (local === null) return;
-          onCommit(local);
-          setLocal(null);
-        }}
-        onPointerCancel={() => setLocal(null)}
+        {...slider.inputProps}
       />
     </label>
   );
@@ -693,16 +650,21 @@ function TabChip({
   active,
   onClick,
   children,
+  testId,
 }: {
   active: boolean;
   onClick: () => void;
   children: string;
+  testId: string;
 }) {
   return (
     <button
       type="button"
+      role="tab"
+      aria-selected={active}
+      data-testid={testId}
       onClick={onClick}
-      className={`min-h-11 rounded-md px-3 text-sm ${
+      className={`rounded-md px-3 text-sm ${
         active ? 'bg-cyan-400 text-black' : 'bg-[#0F1115] text-slate-200'
       }`}
     >

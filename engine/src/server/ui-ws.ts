@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { CommandAckMessage, CommandUndoMessage, ConsoleState } from '@console-ai-hub/shared';
 import type { ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import type { ChannelDetail, DetailValue } from '../core/channel-detail.js';
-import type { PermissionMode, Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
+import type { Stage1Engine, UiLogEntry } from '../core/stage1-engine.js';
 import type { StyleDocument } from '../style/style-engine.js';
 import type { AppliedFilter, FeedbackMode } from '../style/feedback.js';
 import type { UiConsoleTarget, UiRuntime } from './ui-runtime.js';
@@ -35,7 +35,7 @@ export interface UiWsServerOptions {
 }
 
 type UiInbound =
-  | { type: 'UI_SET_PARAM'; channelId: string; param: ChannelParam; value: ChannelParamValue }
+  | { type: 'UI_SET_PARAM'; channelId: string; param: ChannelParam; value: ChannelParamValue; confirmed?: boolean }
   | { type: 'UI_SET_DETAIL'; channelId: string; detail: ChannelDetail; value: DetailValue }
   | { type: 'UI_SET_AFS2'; enabled: boolean }
   | { type: 'UI_SET_RECALL_SAFE'; channelId: string; recallSafe: boolean }
@@ -51,7 +51,6 @@ type UiInbound =
       type: 'UI_SAVE_SETUP';
       rows: Array<{ channelId: string; name: string; role: string; recallSafe: boolean }>;
     }
-  | { type: 'UI_SET_PERMISSION'; mode: PermissionMode }
   | CommandUndoMessage
   | { type: 'UI_REQUEST_STATE' }
   | { type: 'UI_SET_FEEDBACK_MODE'; mode: FeedbackMode }
@@ -79,7 +78,6 @@ export interface UiStateMessage {
   lastSnapshotId: string | null;
   currentStyleId: string;
   offlinePrep: boolean;
-  permissionMode: PermissionMode;
   connectionTarget: string;
   connectionHost: string;
   /** 아이패드가 같은 와이파이로 들어올 내부망 주소 */
@@ -150,6 +148,9 @@ export class UiWsServer {
   private feedbackTimer: ReturnType<typeof setInterval> | null = null;
   /** 화면 요청과 상태 읽기를 한 줄로 세워 콘솔 조회가 겹치지 않게 합니다 */
   private workChain: Promise<void> = Promise.resolve();
+  /** 스타일 페이드·인터컴 해석처럼 오래 걸리는 일은 이 줄에서 따로 처리합니다 */
+  private slowChain: Promise<void> = Promise.resolve();
+  private feedbackPollQueued = false;
   private physicalBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private iemBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -199,7 +200,9 @@ export class UiWsServer {
       this.clients.add(socket);
       void this.enqueueWork(() => this.sendState(socket));
       socket.on('message', (data) => {
-        void this.enqueueWork(() => this.handleMessage(socket, String(data)));
+        const raw = String(data);
+        if (isSlowMessage(raw)) this.enqueueSlow(() => this.handleMessage(socket, raw));
+        else void this.enqueueWork(() => this.handleMessage(socket, raw));
       });
       socket.on('close', () => {
         this.clients.delete(socket);
@@ -209,7 +212,16 @@ export class UiWsServer {
       this.broadcastMeters();
     }, METER_INTERVAL_MS);
     this.feedbackTimer = setInterval(() => {
-      void this.enqueueWork(() => this.pollFeedback());
+      // 앞의 점검이 아직 줄에 있으면 또 넣지 않습니다. 쌓이면 화면 단추가 줄 뒤에서 기다립니다
+      if (this.feedbackPollQueued) return;
+      this.feedbackPollQueued = true;
+      void this.enqueueWork(async () => {
+        try {
+          await this.pollFeedback();
+        } finally {
+          this.feedbackPollQueued = false;
+        }
+      });
     }, 80);
   }
 
@@ -245,6 +257,18 @@ export class UiWsServer {
       () => undefined,
     );
     return run;
+  }
+
+  /** 오래 걸리는 일은 따로 줄 세우고, 끝나면 화면 상태만 빠른 줄로 다시 보냅니다 */
+  private enqueueSlow(task: () => Promise<void>): void {
+    const run = this.slowChain.then(task, task).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : '화면 요청을 처리하지 못했습니다';
+      console.error(`화면 요청 처리 실패: ${message}`);
+    });
+    this.slowChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   private bindPhysical(): void {
@@ -285,6 +309,7 @@ export class UiWsServer {
     if (message.type === 'UI_SET_PARAM') {
       const result = await this.engine.applyUiParam(message.channelId, message.param, message.value, {
         manual: true,
+        ...(message.confirmed === true ? { confirmed: true } : {}),
       });
       this.send(socket, result);
       await this.broadcastState();
@@ -376,11 +401,6 @@ export class UiWsServer {
     if (message.type === 'UI_SAVE_SETUP') {
       const result = await this.engine.saveChannelSetup(message.rows);
       this.send(socket, result);
-      await this.broadcastState();
-      return;
-    }
-    if (message.type === 'UI_SET_PERMISSION') {
-      this.engine.setPermissionMode(message.mode);
       await this.broadcastState();
       return;
     }
@@ -505,21 +525,25 @@ export class UiWsServer {
           ? { control: bus.control as Record<string, unknown> | null }
           : {}),
       });
+      this.sendIemResult(socket, 'save', `${String(bus.busId ?? '')} 인이어 설정을 저장했습니다`);
       await this.broadcastState();
       return;
     }
     if (message.type === 'UI_IEM_REGEN_TOKEN') {
       await this.requireIem().regenerateToken(message.busId);
+      this.sendIemResult(socket, 'token', `${message.busId} 접속 주소를 새로 만들었습니다. 새 QR을 나눠 주세요`);
       await this.broadcastState();
       return;
     }
     if (message.type === 'UI_IEM_SAVE_DEFAULT') {
       await this.requireIem().saveDefaultBalance(message.busId);
+      this.sendIemResult(socket, 'default', `${message.busId} 현재 밸런스를 기본값으로 저장했습니다`);
       await this.broadcastState();
       return;
     }
     if (message.type === 'UI_IEM_KICK_ALL') {
       this.requireIem().kickAll();
+      this.sendIemResult(socket, 'kick', '접속 중인 연주자 연결을 모두 끊었습니다');
       await this.broadcastState();
       return;
     }
@@ -568,7 +592,6 @@ export class UiWsServer {
       lastSnapshotId,
       currentStyleId: this.engine.getCurrentStyleId(),
       offlinePrep: this.engine.isOfflinePrep(),
-      permissionMode: this.engine.getPermissionMode(),
       connectionTarget: this.engine.getConnectionTarget(),
       connectionHost: this.engine.getConnectionHost(),
       ...this.accessFields(),
@@ -746,6 +769,16 @@ export class UiWsServer {
     );
   }
 
+  private sendIemResult(socket: WebSocket, kind: string, summary: string): void {
+    this.send(socket, {
+      type: 'COMMAND_RESULT',
+      cmdId: `ui-iem-${kind}-${Date.now()}`,
+      status: 'APPLIED',
+      summary,
+      verifiedByConsole: false,
+    });
+  }
+
   private requireLight(): LightSyncRuntime {
     if (!this.light) throw new Error('이 엔진에는 소리-조명 연동이 없습니다');
     return this.light;
@@ -755,5 +788,16 @@ export class UiWsServer {
     if (socket.readyState === socket.OPEN) {
       socket.send(JSON.stringify(message));
     }
+  }
+}
+
+const SLOW_MESSAGE_TYPES = new Set(['UI_SET_STYLE', 'UI_CONFIRM', 'UI_INTERCOM']);
+
+function isSlowMessage(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { type?: unknown };
+    return typeof parsed.type === 'string' && SLOW_MESSAGE_TYPES.has(parsed.type);
+  } catch {
+    return false;
   }
 }

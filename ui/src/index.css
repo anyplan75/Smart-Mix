@@ -31,15 +31,23 @@ input[type='range'],
   overscroll-behavior: none;
 }
 
+/* 현장 화면 세 칸: 스타일 약 22% / 역할 페이더 약 50% / 인터컴 약 28%. 남은 높이를 꽉 채웁니다 */
 .live-grid {
   display: grid;
-  gap: 1rem;
+  gap: 0.5rem;
+  grid-template-columns: minmax(0, 22fr) minmax(0, 50fr) minmax(0, 28fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
-@media (orientation: landscape) and (min-width: 900px) {
+/* 좁은 세로 화면에서는 위아래로 쌓고 화면 안에서 스크롤합니다 */
+@media (max-width: 767px) {
   .live-grid {
-    grid-template-columns: 240px minmax(0, 1fr) 320px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    overflow-y: auto;
+  }
+  .live-grid > section {
+    min-height: 320px;
   }
 }
 
@@ -50,25 +58,43 @@ input[type='range'],
   height: 180px;
 }
 
-.detail-view .fader {
-  height: 112px;
+/* 칸 높이에 맞춰 세로 페이더가 늘어납니다 */
+.fader.fader-fill {
+  height: auto;
+  min-height: 72px;
+  align-self: stretch;
 }
 
 .eq-graph {
   display: block;
   width: 100%;
-  height: 280px;
+  height: 220px;
   touch-action: none;
 }
 
 .mixer-strips {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.5rem;
 }
 
 .mixer-strips .fader {
   width: 44px;
+}
+
+/* 설정 화면 채널 역할 표: 16채널이 한 화면에 들어오게 행을 낮춥니다 */
+.setup-table select,
+.setup-table input {
+  min-height: 36px;
+}
+
+.setup-table input[type='checkbox'] {
+  min-height: 22px;
+  min-width: 22px;
+  width: 22px;
+  height: 22px;
+  accent-color: #22d3ee;
 }
 
 .manual-blink {
