@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { iemUnsupportedLabels, type IemControlCapabilities } from '@console-ai-hub/shared';
 
 interface IemChannel {
   channelId: string;
@@ -24,8 +25,20 @@ interface MixerState {
   masterDb: number;
   maxLevelDb: number;
   ownChannelId: string;
+  mixName: string;
+  capabilities: IemControlCapabilities;
+  controlError: string;
   channels: IemChannel[];
 }
+
+const FULL_CONTROL: IemControlCapabilities = {
+  method: 'NONE',
+  methodLabel: '',
+  sendLevel: true,
+  sendMute: true,
+  busMaster: true,
+  meters: true,
+};
 
 function sessionKey(busId: string): string {
   return `smartmix.iem.${busId}`;
@@ -100,8 +113,12 @@ export function IemMixerView() {
             masterDb: message.masterDb ?? 0,
             maxLevelDb: message.maxLevelDb ?? 0,
             ownChannelId: message.ownChannelId ?? '',
+            mixName: message.mixName ?? '',
+            capabilities: message.capabilities ?? FULL_CONTROL,
+            controlError: message.controlError ?? '',
             channels: message.channels ?? [],
           });
+          setError('');
           return;
         }
         if (message.type === 'IEM_REJECT') {
@@ -129,6 +146,8 @@ export function IemMixerView() {
   }, [busId, token]);
 
   if (!needPin && mixer) {
+    const caps = mixer.capabilities;
+    const unsupported = iemUnsupportedLabels(caps);
     return (
       <div className="mx-auto flex min-h-screen max-w-md flex-col bg-[#0F1115] text-slate-100">
         <header className="sticky top-0 z-10 border-b border-white/10 bg-[#181B22] px-4 py-3">
@@ -143,6 +162,24 @@ export function IemMixerView() {
               {connected ? '연결됨' : '끊김'}
             </span>
           </div>
+          {mixer.mixName || caps.methodLabel ? (
+            <p className="mt-1 text-xs text-slate-400" data-testid="iem-mix-route">
+              {mixer.mixName ? `콘솔 믹스: ${mixer.mixName}` : ''}
+              {mixer.mixName && caps.methodLabel ? ' · ' : ''}
+              {caps.methodLabel}
+            </p>
+          ) : null}
+          {unsupported.length > 0 ? (
+            <p className="mt-1 text-xs text-amber-300" data-testid="iem-unsupported">
+              이 콘솔에서는 지원 안 됨: {unsupported.join(', ')}
+            </p>
+          ) : null}
+          {mixer.controlError || error ? (
+            <p className="mt-1 text-xs text-red-300" data-testid="iem-error">
+              {mixer.controlError || error}
+            </p>
+          ) : null}
+          {caps.busMaster ? (
           <label className="mt-3 flex flex-col gap-1 text-sm">
             마스터 {mixer.masterDb.toFixed(1)} dB
             <input
@@ -156,6 +193,7 @@ export function IemMixerView() {
               className="h-8 w-full"
             />
           </label>
+          ) : null}
         </header>
         <main className="flex flex-1 flex-col gap-3 p-3">
           {mixer.channels.map((channel) => (
@@ -169,6 +207,7 @@ export function IemMixerView() {
                   <p className="font-semibold">{channel.name}</p>
                   <p className="text-xs text-slate-400">{channel.role || '역할 없음'}</p>
                 </div>
+                {caps.sendMute ? (
                 <button
                   type="button"
                   data-testid={`iem-mute-${channel.channelId}`}
@@ -177,10 +216,14 @@ export function IemMixerView() {
                 >
                   MUTE
                 </button>
+                ) : null}
               </div>
+              {caps.meters ? (
               <div className="mt-2 h-2 overflow-hidden rounded bg-black/40">
                 <div className="h-full bg-emerald-400" style={{ width: meterWidth(channel.meterDb) }} />
               </div>
+              ) : null}
+              {caps.sendLevel ? (
               <label className="mt-2 flex items-center gap-3 text-sm">
                 <input
                   type="range"
@@ -196,6 +239,7 @@ export function IemMixerView() {
                 />
                 <span className="w-16 text-right">{channel.levelDb.toFixed(1)} dB</span>
               </label>
+              ) : null}
             </section>
           ))}
           <button

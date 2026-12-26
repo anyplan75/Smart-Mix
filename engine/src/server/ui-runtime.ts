@@ -13,6 +13,8 @@ import type { BaseConsoleAdapter } from '../adapters/base-adapter.js';
 import { Stage1Engine } from '../core/stage1-engine.js';
 import { MockUi24r, MOCK_UI24R_PORT } from '../simulator/mock-ui24r.js';
 import { MockXr16 } from '../simulator/mock-xr16.js';
+import { SiPerformerAdapter } from '../adapters/si-performer.js';
+import { MOCK_SI_PERFORMER_PORT, MockSiPerformer } from '../simulator/mock-si-performer.js';
 
 export type UiConsoleTarget =
   | 'M32'
@@ -20,13 +22,16 @@ export type UiConsoleTarget =
   | 'XR16'
   | 'UI24R'
   | 'UI12'
+  | 'SI_PERFORMER'
   | 'MOCK_XR16'
-  | 'MOCK_UI24R';
+  | 'MOCK_UI24R'
+  | 'MOCK_SI_PERFORMER';
 
 export class UiRuntime {
   engine: Stage1Engine;
   private mockXr16: MockXr16 | null = null;
   private mockUi: MockUi24r | null = null;
+  private mockSi: MockSiPerformer | null = null;
 
   constructor(engine: Stage1Engine) {
     this.engine = engine;
@@ -58,12 +63,16 @@ export class UiRuntime {
       this.mockUi = new MockUi24r();
       await this.mockUi.start();
     }
+    if (target === 'MOCK_SI_PERFORMER') {
+      this.mockSi = new MockSiPerformer();
+      await this.mockSi.start();
+    }
 
     const adapter = this.makeAdapter(target, address);
     await this.engine.replaceAdapter(adapter);
     this.engine.setOfflinePrep(false);
     this.engine.setConnectionInfo(target, address);
-    if (target === 'MOCK_XR16' || target === 'MOCK_UI24R') {
+    if (target === 'MOCK_XR16' || target === 'MOCK_UI24R' || target === 'MOCK_SI_PERFORMER') {
       this.seedRoles();
     }
   }
@@ -93,6 +102,13 @@ export class UiRuntime {
     if (target === 'X32' || target === 'M32') {
       return new X32M32Adapter({ host, kind: target, timeoutMs: 2500 });
     }
+    if (target === 'SI_PERFORMER' || target === 'MOCK_SI_PERFORMER') {
+      return new SiPerformerAdapter({
+        host,
+        ...(target === 'MOCK_SI_PERFORMER' ? { port: MOCK_SI_PERFORMER_PORT } : {}),
+        timeoutMs: 2500,
+      });
+    }
     const kind: ConsoleKind = target === 'UI12' ? 'UI12' : 'UI24R';
     const port = target === 'MOCK_UI24R' ? MOCK_UI24R_PORT : 80;
     return new UiSeriesAdapter({ host, port, kind, timeoutMs: 2500 });
@@ -113,6 +129,10 @@ export class UiRuntime {
     if (this.mockUi) {
       await this.mockUi.stop();
       this.mockUi = null;
+    }
+    if (this.mockSi) {
+      await this.mockSi.stop();
+      this.mockSi = null;
     }
   }
 }

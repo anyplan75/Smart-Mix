@@ -8,7 +8,7 @@
 
 import { once } from 'node:events';
 import { Server } from 'node-osc';
-import type { ChannelState, ConsoleKind, ConsoleState } from '@console-ai-hub/shared';
+import type { ChannelState, ConsoleKind, ConsoleState, IemControlCapabilities } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
 import {
   detailEquals,
@@ -79,6 +79,17 @@ export class OscConsoleAdapter implements BaseConsoleAdapter {
     this.kind = options.kind;
     this.timeoutMs = options.timeoutMs ?? READ_TIMEOUT_MS;
     this.state = createDefaultConsoleState(options.kind);
+  }
+
+  iemCapabilities(): IemControlCapabilities {
+    return {
+      method: 'OSC',
+      methodLabel: `OSC (${this.host}:${this.port})`,
+      sendLevel: true,
+      sendMute: true,
+      busMaster: true,
+      meters: true,
+    };
   }
 
   async connect(): Promise<void> {

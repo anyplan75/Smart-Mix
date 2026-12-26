@@ -15,7 +15,11 @@ import {
   busIndexFromId,
   type ConsoleState,
   type IemBusConfig,
+  type IemBusControl,
+  type IemControlCapabilities,
 } from '@console-ai-hub/shared';
+import { HiqnetClientPool } from '../adapters/hiqnet/client.js';
+import { ConsoleIemRoute, HiqnetIemRoute, normalizeHiqnetRoute, type IemRoute } from './iem-control.js';
 import type { Stage1Engine } from '../core/stage1-engine.js';
 import { detectLanHost, FIELD_HTTP_PORT } from './lan-host.js';
 import {
@@ -35,6 +39,7 @@ export interface IemAdminBus extends IemBusConfig {
   masterDb: number;
   url: string;
   connectedCount: number;
+  capabilities: IemControlCapabilities;
 }
 
 interface IemSession {
@@ -78,9 +83,30 @@ export class IemHub {
   private clients = new Set<IemClient>();
   private queues = new WeakMap<IemClient, Promise<void>>();
   private loaded = false;
+  private readonly pool = new HiqnetClientPool();
+  private readonly consoleRoute = new ConsoleIemRoute(() => this.engine);
+  private routes = new Map<string, { key: string; route: IemRoute }>();
 
   constructor(engine: Stage1Engine) {
     this.engine = engine;
+  }
+
+  /** HiQnet 연결을 닫습니다. 엔진을 끌 때 부릅니다 */
+  async stop(): Promise<void> {
+    this.routes.clear();
+    await this.pool.closeAll();
+  }
+
+  /** 버스에 HiQnet 주소가 적혀 있으면 그 주소로, 아니면 연결된 콘솔로 조절합니다 */
+  private routeFor(bus: IemStoredBus): IemRoute {
+    const hiqnet = bus.control?.route === 'hiqnet' ? bus.control.hiqnet : undefined;
+    if (!hiqnet) return this.consoleRoute;
+    const key = JSON.stringify(hiqnet);
+    const cached = this.routes.get(bus.busId);
+    if (cached?.key === key) return cached.route;
+    const route = new HiqnetIemRoute(hiqnet, this.pool);
+    this.routes.set(bus.busId, { key, route });
+    return route;
   }
 
   async start(): Promise<void> {
@@ -123,6 +149,8 @@ export class IemHub {
       masterDb: bus.masterDb,
       url: buildIemUrl(lanHost, FIELD_HTTP_PORT, bus.busId, bus.accessToken),
       connectedCount: this.countBus(bus.busId),
+      ...(bus.control ? { control: structuredClone(bus.control) } : {}),
+      capabilities: this.routeFor(bus).capabilities(),
     }));
   }
 
@@ -134,7 +162,9 @@ export class IemHub {
     return count;
   }
 
-  async saveAdminBus(patch: Partial<IemStoredBus> & { busId: string }): Promise<void> {
+  async saveAdminBus(
+    patch: Omit<Partial<IemStoredBus>, 'control'> & { busId: string; control?: Record<string, unknown> | null },
+  ): Promise<void> {
     await this.syncFromConsole();
     const bus = this.buses.find((item) => item.busId === patch.busId);
     if (!bus) throw new Error('없는 인이어 버스입니다');
@@ -154,6 +184,16 @@ export class IemHub {
       bus.maxLevelDb = patch.maxLevelDb;
     }
     if (typeof patch.ownChannelId === 'string') bus.ownChannelId = patch.ownChannelId;
+    let routeChanged = false;
+    if (patch.control !== undefined) {
+      const next = normalizeControl(patch.control);
+      routeChanged = JSON.stringify(next?.hiqnet ?? null) !== JSON.stringify(bus.control?.hiqnet ?? null) ||
+        next?.route !== bus.control?.route;
+      if (next) bus.control = next;
+      else delete bus.control;
+      this.routes.delete(bus.busId);
+    }
+    if (routeChanged) this.kickBus(bus.busId, '제어 주소가 바뀌어 연결을 끊었습니다');
     if (pinChanged || tokenChanged || disabled) this.kickBus(bus.busId, '설정이 바뀌어 연결을 끊었습니다');
     await this.persist();
     await this.broadcastBus(bus.busId);
@@ -295,7 +335,9 @@ export class IemHub {
     const clamped = Math.max(-90, Math.min(bus.maxLevelDb, levelDb));
     const busIndex = busIndexFromId(bus.busId);
     if (busIndex === null) throw new Error('버스 번호가 올바르지 않습니다');
-    const ok = await this.engine.applyIemSend(channelId, busIndex, 'levelDb', clamped);
+    const route = this.routeFor(bus);
+    if (!route.capabilities().sendLevel) throw new Error('이 콘솔에서는 지원 안 됨: 채널 음량');
+    const ok = await route.setSend(channelId, busIndex, 'levelDb', clamped);
     if (!ok) throw new Error('콘솔에서 센드 음량을 확인하지 못했습니다');
     await this.broadcastBus(bus.busId);
   }
@@ -305,7 +347,9 @@ export class IemHub {
     this.assertVisible(bus, channelId);
     const busIndex = busIndexFromId(bus.busId);
     if (busIndex === null) throw new Error('버스 번호가 올바르지 않습니다');
-    const ok = await this.engine.applyIemSend(channelId, busIndex, 'muted', muted);
+    const route = this.routeFor(bus);
+    if (!route.capabilities().sendMute) throw new Error('이 콘솔에서는 지원 안 됨: 채널 켜기·끄기');
+    const ok = await route.setSend(channelId, busIndex, 'muted', muted);
     if (!ok) throw new Error('콘솔에서 센드 음소거를 확인하지 못했습니다');
     await this.broadcastBus(bus.busId);
   }
@@ -316,9 +360,11 @@ export class IemHub {
     const next = Math.max(-90, Math.min(bus.maxLevelDb, levelDb));
     const busIndex = busIndexFromId(bus.busId);
     if (busIndex === null) throw new Error('버스 번호가 올바르지 않습니다');
-    const ok = await this.engine.applyIemBusMaster(busIndex, next);
+    const route = this.routeFor(bus);
+    if (!route.capabilities().busMaster) throw new Error('이 콘솔에서는 지원 안 됨: 내 마스터');
+    const ok = await route.setMaster(busIndex, next);
     if (!ok) throw new Error('콘솔에서 버스 마스터를 확인하지 못했습니다');
-    const actual = await this.engine.readIemBusMaster(busIndex);
+    const actual = await route.readMaster(busIndex);
     bus.masterDb = typeof actual === 'number' ? actual : next;
     await this.persist();
     await this.broadcastBus(bus.busId);
@@ -331,16 +377,20 @@ export class IemHub {
     if (!balance) throw new Error('저장된 기본 밸런스가 없습니다');
     const busIndex = busIndexFromId(bus.busId);
     if (busIndex === null) throw new Error('버스 번호가 올바르지 않습니다');
+    const route = this.routeFor(bus);
+    const caps = route.capabilities();
     for (const [channelId, send] of Object.entries(balance.sends)) {
       const level = Math.max(-90, Math.min(bus.maxLevelDb, send.levelDb));
-      await this.engine.applyIemSend(channelId, busIndex, 'levelDb', level);
-      await this.engine.applyIemSend(channelId, busIndex, 'muted', send.muted);
+      if (caps.sendLevel) await route.setSend(channelId, busIndex, 'levelDb', level);
+      if (caps.sendMute) await route.setSend(channelId, busIndex, 'muted', send.muted);
     }
-    const master = Math.max(-90, Math.min(bus.maxLevelDb, balance.masterDb));
-    const masterOk = await this.engine.applyIemBusMaster(busIndex, master);
-    if (!masterOk) throw new Error('콘솔에서 버스 마스터를 확인하지 못했습니다');
-    const actual = await this.engine.readIemBusMaster(busIndex);
-    bus.masterDb = typeof actual === 'number' ? actual : master;
+    if (caps.busMaster) {
+      const master = Math.max(-90, Math.min(bus.maxLevelDb, balance.masterDb));
+      const masterOk = await route.setMaster(busIndex, master);
+      if (!masterOk) throw new Error('콘솔에서 버스 마스터를 확인하지 못했습니다');
+      const actual = await route.readMaster(busIndex);
+      bus.masterDb = typeof actual === 'number' ? actual : master;
+    }
     await this.persist();
     await this.broadcastBus(bus.busId);
   }
@@ -348,13 +398,29 @@ export class IemHub {
   private async sendMixer(client: IemClient): Promise<void> {
     const bus = this.requireSessionBus(client);
     const state = await this.engine.getUiState();
-    await this.engine.refreshConsoleMeters();
+    const route = this.routeFor(bus);
+    const caps = route.capabilities();
+    if (caps.meters) await this.engine.refreshConsoleMeters();
     const busIndex = busIndexFromId(bus.busId) ?? 0;
-    const consoleMaster = await this.engine.readIemBusMaster(busIndex);
+    const consoleMaster = caps.busMaster ? await route.readMaster(busIndex) : null;
     if (typeof consoleMaster === 'number') bus.masterDb = consoleMaster;
-    const meters = this.engine.readMeters();
-    const channels = this.visibleChannelStates(bus, state).map((channel) => {
-      const send = channel.sends.find((item) => item.busIndex === busIndex);
+    const meters = caps.meters ? this.engine.readMeters() : {};
+    const visible = this.visibleChannelStates(bus, state);
+    let sends: Record<string, { levelDb: number; muted: boolean }> = {};
+    let controlError = '';
+    try {
+      sends = await route.readSends(
+        visible.map((channel) => channel.channelId),
+        busIndex,
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '';
+      controlError = /ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|연결하지 못했|끊어졌/.test(detail)
+        ? '콘솔에 연결하지 못했습니다. 인이어 설정의 콘솔 IP·포트를 확인해 주세요'
+        : detail || '콘솔 값을 읽지 못했습니다';
+    }
+    const channels = visible.map((channel) => {
+      const send = sends[channel.channelId];
       return {
         channelId: channel.channelId,
         name: channel.name,
@@ -373,6 +439,9 @@ export class IemHub {
       masterDb: bus.masterDb,
       maxLevelDb: bus.maxLevelDb,
       ownChannelId: bus.ownChannelId,
+      mixName: bus.control?.mixName ?? '',
+      capabilities: caps,
+      controlError,
       channels,
     });
   }
@@ -439,12 +508,22 @@ export class IemHub {
   private async captureBalance(bus: IemStoredBus): Promise<IemDefaultBalance> {
     const state = await this.engine.getUiState();
     const busIndex = busIndexFromId(bus.busId) ?? 0;
+    const route = this.routeFor(bus);
     const sends: IemDefaultBalance['sends'] = {};
+    let read: Record<string, { levelDb: number; muted: boolean }> = {};
+    try {
+      read = await route.readSends(
+        this.visibleChannelStates(bus, state).map((channel) => channel.channelId),
+        busIndex,
+      );
+    } catch {
+      read = {};
+    }
     for (const channel of this.visibleChannelStates(bus, state)) {
-      const send = channel.sends.find((item) => item.busIndex === busIndex);
+      const send = read[channel.channelId];
       sends[channel.channelId] = { levelDb: send?.levelDb ?? -90, muted: Boolean(send?.muted) };
     }
-    const master = await this.engine.readIemBusMaster(busIndex);
+    const master = route.capabilities().busMaster ? await route.readMaster(busIndex) : null;
     return { masterDb: typeof master === 'number' ? master : bus.masterDb, sends };
   }
 
@@ -476,7 +555,8 @@ export class IemHub {
     this.buses.sort((a, b) => a.busId.localeCompare(b.busId, undefined, { numeric: true }));
     for (const bus of this.buses) {
       const busIndex = busIndexFromId(bus.busId);
-      if (busIndex === null) continue;
+      // HiQnet 직접 주소 버스는 연주자가 들어올 때만 읽습니다. 꺼진 콘솔 때문에 감독 화면이 느려지지 않게 합니다
+      if (busIndex === null || this.routeFor(bus) !== this.consoleRoute) continue;
       const master = await this.engine.readIemBusMaster(busIndex);
       if (typeof master === 'number') bus.masterDb = master;
     }
@@ -492,6 +572,17 @@ export class IemHub {
       client.socket.send(JSON.stringify(payload));
     }
   }
+}
+
+/** 화면에서 받은 제어 경로를 검사합니다. null이면 지웁니다 */
+function normalizeControl(raw: Record<string, unknown> | null): IemBusControl | null {
+  if (raw === null) return null;
+  const mixName = String(raw.mixName ?? '').trim().slice(0, 40);
+  const route = raw.route === 'hiqnet' ? 'hiqnet' : 'console';
+  if (route === 'console') return { mixName, route };
+  const hiqnet = raw.hiqnet;
+  if (!hiqnet || typeof hiqnet !== 'object') throw new Error('HiQnet 주소를 적어 주세요');
+  return { mixName, route, hiqnet: normalizeHiqnetRoute(hiqnet as Record<string, unknown>) };
 }
 
 export class IemWsServer {

@@ -8,7 +8,7 @@
  */
 
 import WebSocket from 'ws';
-import type { ChannelState, ConsoleState } from '@console-ai-hub/shared';
+import type { ChannelState, ConsoleState, IemControlCapabilities } from '@console-ai-hub/shared';
 import { cloneConsoleState, createDefaultConsoleState } from '../core/default-state.js';
 import {
   detailEquals,
@@ -71,6 +71,17 @@ export class UiSeriesAdapter implements BaseConsoleAdapter {
     this.kind = options.kind ?? 'UI24R';
     this.timeoutMs = options.timeoutMs ?? READ_TIMEOUT_MS;
     this.state = createDefaultConsoleState(this.kind);
+  }
+
+  iemCapabilities(): IemControlCapabilities {
+    return {
+      method: 'UI_WS',
+      methodLabel: `Ui 웹소켓 (${this.host}:${this.port})`,
+      sendLevel: true,
+      sendMute: true,
+      busMaster: true,
+      meters: true,
+    };
   }
 
   async connect(): Promise<void> {

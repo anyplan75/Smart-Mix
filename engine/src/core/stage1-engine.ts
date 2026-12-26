@@ -7,7 +7,12 @@
  * 가상 콘솔에 적용하고 다시 읽어 확인합니다.
  */
 
-import type { CommandEngineUsed, CommandResultMessage, ConsoleState } from '@console-ai-hub/shared';
+import type {
+  CommandEngineUsed,
+  CommandResultMessage,
+  ConsoleState,
+  IemControlCapabilities,
+} from '@console-ai-hub/shared';
 import type { BaseConsoleAdapter, ChannelParam, ChannelParamValue } from '../adapters/base-adapter.js';
 import { OscConsoleAdapter } from '../adapters/osc-console-adapter.js';
 import { roleMatches } from './command-parser.js';
@@ -562,6 +567,20 @@ export class Stage1Engine {
     const actual = await this.adapter.readBusMaster(busIndex);
     await this.getUiState();
     return Math.abs(actual - faderDb) <= 0.4;
+  }
+
+  /** 지금 연결된 콘솔로 개인 인이어에서 할 수 있는 조작 */
+  getIemCapabilities(): IemControlCapabilities {
+    if (typeof this.adapter.iemCapabilities === 'function') return this.adapter.iemCapabilities();
+    const detail = this.detailAdapter() !== null;
+    return {
+      method: 'NONE',
+      methodLabel: this.connectionTarget || '연결된 콘솔',
+      sendLevel: detail,
+      sendMute: detail,
+      busMaster: typeof this.adapter.setBusMaster === 'function' && typeof this.adapter.readBusMaster === 'function',
+      meters: typeof this.adapter.refreshMeters === 'function',
+    };
   }
 
   async readIemBusMaster(busIndex: number): Promise<number | null> {

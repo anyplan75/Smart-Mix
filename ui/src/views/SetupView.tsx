@@ -18,8 +18,10 @@ const TARGETS = [
   { id: 'XR16', name: 'XR16' },
   { id: 'UI24R', name: 'Ui24R' },
   { id: 'UI12', name: 'Ui12' },
+  { id: 'SI_PERFORMER', name: 'Si Performer (HiQnet)' },
   { id: 'MOCK_XR16', name: '가상 XR16' },
   { id: 'MOCK_UI24R', name: '가상 Ui24R' },
+  { id: 'MOCK_SI_PERFORMER', name: '가상 Si Performer' },
 ] as const;
 
 interface SetupRow {
@@ -86,6 +88,7 @@ export function SetupView({ view, send }: SetupViewProps) {
       {setupTab === 'iem' ? (
         <IemSetupPanel
           buses={view.iemBuses}
+          consoleHost={view.connectionHost}
           connectedCount={view.iemConnectedCount}
           channels={channels}
           performer={performer}

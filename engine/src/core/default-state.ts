@@ -30,6 +30,8 @@ export function capabilitiesFor(kind: ConsoleKind): ConsoleCapabilities {
       return { channelCount: 24, busCount: 10, eqBandCount: 4, hasFeedbackSuppressor: true, hasBuiltInAfs: true };
     case 'UI12':
       return { channelCount: 12, busCount: 4, eqBandCount: 4, hasFeedbackSuppressor: true, hasBuiltInAfs: true };
+    case 'SI_PERFORMER':
+      return { channelCount: 32, busCount: 14, eqBandCount: 4, hasFeedbackSuppressor: false, hasBuiltInAfs: false };
   }
 }
 

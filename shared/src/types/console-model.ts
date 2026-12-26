@@ -8,7 +8,7 @@
  */
 
 /** 이 허브가 다룰 수 있는 콘솔 기기 종류 */
-export type ConsoleKind = 'X32' | 'M32' | 'XR16' | 'UI24R' | 'UI12';
+export type ConsoleKind = 'X32' | 'M32' | 'XR16' | 'UI24R' | 'UI12' | 'SI_PERFORMER';
 
 /** 콘솔과의 연결 상태 */
 export type ConsoleConnectionState =

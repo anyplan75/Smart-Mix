@@ -6,7 +6,7 @@
  * 값을 보낸 뒤에는 반드시 콘솔에서 다시 읽어 확인합니다.
  */
 
-import type { ConsoleState } from '@console-ai-hub/shared';
+import type { ConsoleState, IemControlCapabilities } from '@console-ai-hub/shared';
 
 /** 채널에서 읽고 쓸 수 있는 값 이름 */
 export type ChannelParam = 'faderDb' | 'mute' | 'gainDb' | 'hpfHz' | 'name';
@@ -51,6 +51,16 @@ export interface BaseConsoleAdapter {
   setBusMaster(busIndex: number, faderDb: number): Promise<void>;
   /** 콘솔에 지금 들어 있는 버스 마스터 값(dB)을 다시 읽습니다 */
   readBusMaster(busIndex: number): Promise<number>;
+  /** 개인 인이어로 할 수 있는 조작. 없으면 엔진이 메서드가 있는지 보고 정합니다 */
+  iemCapabilities?(): IemControlCapabilities;
+}
+
+/** 이 콘솔 연결기로는 할 수 없는 조작일 때 씁니다 */
+export class UnsupportedControlError extends Error {
+  constructor(what: string) {
+    super(`이 콘솔에서는 지원 안 됨: ${what}`);
+    this.name = 'UnsupportedControlError';
+  }
 }
 
 export class ReadBackMismatchError extends Error {

@@ -9,6 +9,8 @@ import type {
   CommandAckMessage,
   CommandResultMessage,
   ConsoleState,
+  IemBusControl,
+  IemControlCapabilities,
 } from '@console-ai-hub/shared';
 
 export const UI_WS_PORT = 9101;
@@ -66,6 +68,8 @@ export interface UiIemBus {
   ownChannelId: string;
   url: string;
   connectedCount: number;
+  control?: IemBusControl;
+  capabilities?: IemControlCapabilities;
 }
 
 export interface UiLightDevice {
@@ -175,6 +179,8 @@ export function consoleKindLabel(connectionTarget: string, state: ConsoleState |
   if (!state) return '콘솔 대기';
   if (connectionTarget === 'MOCK_XR16') return '가상 XR16';
   if (connectionTarget === 'MOCK_UI24R') return '가상 Ui24R';
+  if (connectionTarget === 'MOCK_SI_PERFORMER') return '가상 Si Performer';
+  if (state.kind === 'SI_PERFORMER') return 'Si Performer';
   return state.kind;
 }
 

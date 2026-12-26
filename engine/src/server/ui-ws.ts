@@ -479,6 +479,9 @@ export class UiWsServer {
         ...(Array.isArray(bus.visibleChannels) ? { visibleChannels: bus.visibleChannels.map(String) } : {}),
         ...(typeof bus.maxLevelDb === 'number' ? { maxLevelDb: bus.maxLevelDb } : {}),
         ...(typeof bus.ownChannelId === 'string' ? { ownChannelId: bus.ownChannelId } : {}),
+        ...(bus.control === null || (typeof bus.control === 'object' && bus.control !== undefined)
+          ? { control: bus.control as Record<string, unknown> | null }
+          : {}),
       });
       await this.broadcastState();
       return;

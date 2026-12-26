@@ -73,8 +73,19 @@ export type {
 
 export { clampUnit } from './types/light-proto.js';
 
-export type { IemBusConfig, IemGuideBusInput, IemGuideCard } from './types/iem-model.js';
+export type {
+  IemBusConfig,
+  IemBusControl,
+  IemControlCapabilities,
+  IemControlMethod,
+  IemGuideBusInput,
+  IemGuideCard,
+  IemHiqnetRoute,
+} from './types/iem-model.js';
 export {
+  defaultSiPerformerRoute,
+  IEM_NO_CONTROL,
+  iemUnsupportedLabels,
   busIndexFromId,
   busIdFromIndex,
   buildIemGuideCards,
@@ -82,3 +93,14 @@ export {
   IEM_GUIDE_PATH,
   isFieldLanHost,
 } from './types/iem-model.js';
+export {
+  SI_BUS_MASTER_OBJECT,
+  SI_CHANNEL_GAIN_PID,
+  SI_CHANNEL_NAMES_OBJECT,
+  SI_MASTER_SENDS_OBJECT,
+  SI_PERFORMER_PROFILE,
+  siBusMasterLevelPid,
+  siBusMasterOnPid,
+  siChannelObject,
+  siMixSendsObject,
+} from './types/hiqnet-map.js';

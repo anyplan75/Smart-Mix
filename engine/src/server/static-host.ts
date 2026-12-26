@@ -44,7 +44,7 @@ function uiDistDir(): string {
 }
 
 function isConsoleTarget(value: string): value is UiConsoleTarget {
-  return ['M32', 'X32', 'XR16', 'UI24R', 'UI12', 'MOCK_XR16', 'MOCK_UI24R'].includes(value);
+  return ['M32', 'X32', 'XR16', 'UI24R', 'UI12', 'SI_PERFORMER', 'MOCK_XR16', 'MOCK_UI24R', 'MOCK_SI_PERFORMER'].includes(value);
 }
 
 async function captureSession(runtime: UiRuntime): Promise<RuntimeSession> {
@@ -207,6 +207,7 @@ async function main(): Promise<void> {
     await new Promise<void>((resolve) => http.close(() => resolve()));
     await ui.stop();
     await iemWs.stop();
+    await iem.stop();
     await intercom.stop();
     await light.stop();
     await runtime.stop();

@@ -159,6 +159,18 @@ function IemGuideCardView({ card, showPin }: { card: IemGuideCard; showPin: bool
       </div>
       <h2 className="mt-2 text-xl font-semibold">{card.label}</h2>
       <p className="text-sm text-slate-600">연주자: {card.performerName || '지정 안 됨'}</p>
+      {card.mixName || card.methodLabel ? (
+        <p className="text-xs text-slate-500" data-testid={`iem-guide-route-${card.busId}`}>
+          {card.mixName ? `콘솔 믹스: ${card.mixName}` : ''}
+          {card.mixName && card.methodLabel ? ' · ' : ''}
+          {card.methodLabel}
+        </p>
+      ) : null}
+      {card.unsupported.length > 0 ? (
+        <p className="text-xs font-semibold text-amber-700" data-testid={`iem-guide-unsupported-${card.busId}`}>
+          이 콘솔에서는 지원 안 됨: {card.unsupported.join(', ')}
+        </p>
+      ) : null}
       {qr ? (
         <img src={qr} alt={`${card.label} 접속 QR`} className="mt-3 h-56 w-56" data-testid={`iem-guide-qr-${card.busId}`} />
       ) : (

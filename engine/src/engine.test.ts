@@ -83,9 +83,37 @@ import { LightSyncLoop } from './audio/light-sync-loop.js';
 import type { ChannelAnalysis } from './audio/multitrack-analyzer.js';
 import type { LightMessage } from '@console-ai-hub/shared';
 import type { ConsoleKind } from '@console-ai-hub/shared';
-import { buildIemGuideCards, buildIemUrl, isFieldLanHost } from '@console-ai-hub/shared';
+import {
+  buildIemGuideCards,
+  buildIemUrl,
+  defaultSiPerformerRoute,
+  iemUnsupportedLabels,
+  isFieldLanHost,
+  siBusMasterLevelPid,
+  siMixSendsObject,
+} from '@console-ai-hub/shared';
 import { pickLanHost } from './server/lan-host.js';
-import { IemHub } from './server/iem-ws.js';
+import { IemHub, IemWsServer } from './server/iem-ws.js';
+import { createServer } from 'node:http';
+import {
+  decodeHiqnet,
+  decodeMultiParamGet,
+  decodeMultiParamSet,
+  dbToSiLevel,
+  encodeHiqnet,
+  encodeMultiParamGet,
+  encodeMultiParamSet,
+  encodeString,
+  HIQNET_MSG,
+  HIQNET_TYPE,
+  HiqnetFrameReader,
+  parseHiqnetObject,
+  siLevelToDb,
+} from './adapters/hiqnet/protocol.js';
+import { HiqnetClient, HiqnetClientPool } from './adapters/hiqnet/client.js';
+import { SiPerformerAdapter } from './adapters/si-performer.js';
+import { MockSiPerformer } from './simulator/mock-si-performer.js';
+import { HiqnetIemRoute } from './server/iem-control.js';
 import { UiRuntime } from './server/ui-runtime.js';
 import { startHttp } from './server/static-host.js';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -1581,6 +1609,14 @@ function fakeIemEngine(kind: ConsoleKind) {
     engine: {
       getUiState: async () => state,
       readIemBusMaster: async () => null,
+      getIemCapabilities: () => ({
+        method: 'OSC',
+        methodLabel: 'OSC',
+        sendLevel: true,
+        sendMute: true,
+        busMaster: true,
+        meters: true,
+      }),
     } as unknown as Stage1Engine,
     switchTo(next: ConsoleKind) {
       state = createDefaultConsoleState(next);
@@ -1683,5 +1719,270 @@ describe('개인 인이어 안내 페이지', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 인이어 시험용 연주자 화면 대신 웹소켓으로 직접 말을 겁니다 */
+async function openIemSocket(port: number) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/iem-ws`);
+  const inbox: Array<Record<string, unknown>> = [];
+  socket.on('message', (data) => inbox.push(JSON.parse(String(data)) as Record<string, unknown>));
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+  });
+  const waitFor = async (type: string, test: (message: Record<string, unknown>) => boolean = () => true) => {
+    const started = Date.now();
+    while (Date.now() - started < 4000) {
+      const index = inbox.findIndex((message) => message.type === type && test(message));
+      if (index >= 0) return inbox.splice(index, 1)[0] as Record<string, unknown>;
+      await delay(20);
+    }
+    throw new Error(`${type} 응답이 없습니다`);
+  };
+  return {
+    send: (message: Record<string, unknown>) => socket.send(JSON.stringify(message)),
+    waitFor,
+    clear: () => inbox.splice(0, inbox.length),
+    close: () => socket.close(),
+  };
+}
+
+describe('HiQnet · Si Performer', () => {
+  it('HiQnet 메시지 길이와 값이 공개 자료와 맞고 다시 읽힌다', () => {
+    const address = { node: 0x33, vd: 1, object: 4 };
+    const set = encodeHiqnet({
+      source: { node: 0x0a5e, vd: 0, object: 0 },
+      dest: address,
+      messageId: HIQNET_MSG.MULTI_PARAM_SET,
+      payload: encodeMultiParamSet([{ pid: 81, type: HIQNET_TYPE.LONG, value: -640 }]),
+    });
+    assert.equal(set.length, 34);
+    assert.equal(set.readUInt32BE(2), 34);
+    const decoded = decodeHiqnet(set);
+    assert.deepEqual(decoded.dest, address);
+    assert.equal(decoded.errorCode, null);
+    assert.deepEqual(decodeMultiParamSet(decoded.payload), [{ pid: 81, type: HIQNET_TYPE.LONG, value: -640 }]);
+
+    const get = encodeHiqnet({
+      source: { node: 0x0a5e, vd: 0, object: 0 },
+      dest: address,
+      messageId: HIQNET_MSG.MULTI_PARAM_GET,
+      payload: encodeMultiParamGet([5]),
+    });
+    assert.equal(get.length, 29);
+    assert.deepEqual(decodeMultiParamGet(decodeHiqnet(get).payload), [5]);
+
+    assert.equal(encodeString('AB').length, 2 + 6);
+    const named = encodeMultiParamSet([{ pid: 1, type: HIQNET_TYPE.STRING, value: '보컬 1' }]);
+    assert.deepEqual(decodeMultiParamSet(named), [{ pid: 1, type: HIQNET_TYPE.STRING, value: '보컬 1' }]);
+
+    const reader = new HiqnetFrameReader();
+    const both = Buffer.concat([set, get]);
+    assert.equal(reader.push(both.subarray(0, 10)).length, 0);
+    assert.equal(reader.push(both.subarray(10)).length, 2);
+
+    assert.deepEqual(parseHiqnetObject('1.0.0.4'), { node: null, vd: 1, object: 4 });
+    assert.deepEqual(parseHiqnetObject('51.1.0.0.22'), { node: 51, vd: 1, object: 22 });
+    assert.throws(() => parseHiqnetObject('1.x.0'));
+    assert.equal(dbToSiLevel(-10), -640);
+    assert.equal(siLevelToDb(-640), -10);
+    assert.ok(siLevelToDb(dbToSiLevel(-200)) <= -90);
+  });
+
+  it('가상 Si Performer에 붙으면 노드를 배우고 세션 요청(Hello)을 거절한다', async () => {
+    const mock = new MockSiPerformer({ port: 13814 });
+    await mock.start();
+    const client = new HiqnetClient({ host: '127.0.0.1', port: 13814 });
+    try {
+      await client.connect();
+      assert.equal(client.getConsoleNode(), 0x33);
+      const started = Date.now();
+      while (mock.helloRefusals === 0 && Date.now() - started < 1500) await delay(20);
+      assert.ok(mock.helloRefusals >= 1);
+      const values = await client.get(1, 44, [1]);
+      assert.equal(values.get(1)?.value, 'CH 1');
+      await assert.rejects(() => client.get(1, 999, [1]), /HiQnet/);
+    } finally {
+      await client.close();
+      await mock.stop();
+    }
+  });
+
+  it('Si Performer 어댑터로 페이더·센드·버스 마스터를 바꾸고 다시 읽는다', async () => {
+    const mock = new MockSiPerformer({ port: 13815 });
+    await mock.start();
+    const adapter = new SiPerformerAdapter({ port: 13815, timeoutMs: 1500 });
+    try {
+      await adapter.connect();
+      const state = await adapter.getFullState();
+      assert.equal(state.kind, 'SI_PERFORMER');
+      assert.equal(Object.keys(state.channels).length, 32);
+      assert.equal(state.buses.length, 14);
+      assert.equal(state.channels.ch01?.name, 'CH 1');
+
+      await adapter.setChannelParam('ch01', 'faderDb', -6);
+      assert.equal(mock.read('1.0.0.22', 81), dbToSiLevel(-6));
+      await adapter.setChannelParam('ch02', 'mute', true);
+      assert.equal(mock.read('1.0.0.22', 2), 0);
+
+      await adapter.setChannelDetail('ch03', { kind: 'send', busIndex: 2, field: 'levelDb' }, -12);
+      assert.equal(mock.read(siMixSendsObject(3), 83), dbToSiLevel(-12));
+      await adapter.setBusMaster(2, -3);
+      assert.equal(mock.read('1.0.0.1', siBusMasterLevelPid(3)), dbToSiLevel(-3));
+      assert.equal(await adapter.readBusMaster(2), -3);
+
+      await assert.rejects(() => adapter.setChannelParam('ch01', 'hpfHz', 120), /지원 안 됨/);
+      const caps = adapter.iemCapabilities();
+      assert.equal(caps.method, 'HIQNET');
+      assert.deepEqual(iemUnsupportedLabels(caps), ['미터']);
+
+      let physical = 0;
+      adapter.onPhysicalChange(() => {
+        physical += 1;
+      });
+      mock.surfaceSet('1.0.0.22', 85, dbToSiLevel(-20));
+      const started = Date.now();
+      while (physical === 0 && Date.now() - started < 1500) await delay(20);
+      assert.ok(physical >= 1);
+    } finally {
+      await adapter.disconnect();
+      await mock.stop();
+    }
+  });
+
+  it('인이어 설정에 적은 HiQnet 주소대로 QR 연주자가 콘솔을 조절한다', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-hiqnet-'));
+    const previousStore = process.env.SMART_MIX_IEM_STORE;
+    process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
+    const mock = new MockSiPerformer({ port: 13816 });
+    await mock.start();
+    const fake = fakeIemEngine('XR16');
+    const hub = new IemHub(fake.engine);
+    const http = createServer((_req, res) => res.end('iem'));
+    const iemWs = new IemWsServer(hub);
+    iemWs.attachHttp(http);
+    await new Promise<void>((resolve) => http.listen(18093, '127.0.0.1', () => resolve()));
+    try {
+      await hub.start();
+      const route = { ...defaultSiPerformerRoute(2, '127.0.0.1'), port: 13816 };
+      await hub.saveAdminBus({
+        busId: 'aux1',
+        enabled: true,
+        pinCode: '2468',
+        maxLevelDb: 0,
+        control: { mixName: 'MIX 3', route: 'hiqnet', hiqnet: route },
+      });
+      const buses = await hub.adminBuses();
+      const aux1 = buses.find((bus) => bus.busId === 'aux1');
+      assert.equal(aux1?.control?.mixName, 'MIX 3');
+      assert.equal(aux1?.capabilities.method, 'HIQNET');
+      assert.equal(buses.find((bus) => bus.busId === 'aux2')?.capabilities.method, 'OSC');
+      const cards = buildIemGuideCards(buses, (await fake.engine.getUiState()).channels);
+      assert.equal(cards[0]?.mixName, 'MIX 3');
+      assert.deepEqual(cards[0]?.unsupported, ['미터']);
+
+      const client = await openIemSocket(18093);
+      try {
+        client.send({ type: 'IEM_HELLO', busId: 'aux1', accessToken: aux1?.accessToken ?? '' });
+        await client.waitFor('IEM_NEED_PIN');
+        client.send({ type: 'IEM_LOGIN', pin: '2468' });
+        await client.waitFor('IEM_SESSION');
+        const first = await client.waitFor('IEM_STATE');
+        assert.equal(first.mixName, 'MIX 3');
+        assert.equal((first.capabilities as { meters: boolean }).meters, false);
+
+        client.send({ type: 'IEM_SET_SEND', channelId: 'ch01', levelDb: -12 });
+        await client.waitFor('IEM_STATE', (message) =>
+          (message.channels as Array<{ channelId: string; levelDb: number }>).some(
+            (channel) => channel.channelId === 'ch01' && Math.abs(channel.levelDb - -12) < 0.3,
+          ),
+        );
+        assert.equal(mock.read(siMixSendsObject(3), 81), dbToSiLevel(-12));
+
+        client.send({ type: 'IEM_SET_SEND_MUTE', channelId: 'ch02', muted: true });
+        await client.waitFor('IEM_STATE', (message) =>
+          (message.channels as Array<{ channelId: string; muted: boolean }>).some(
+            (channel) => channel.channelId === 'ch02' && channel.muted,
+          ),
+        );
+        assert.equal(mock.read(siMixSendsObject(3), 2), 0);
+
+        client.send({ type: 'IEM_SET_MASTER', levelDb: -4 });
+        await client.waitFor('IEM_STATE', (message) => Math.abs(Number(message.masterDb) - -4) < 0.3);
+        assert.equal(mock.read('1.0.0.1', siBusMasterLevelPid(3)), dbToSiLevel(-4));
+      } finally {
+        client.close();
+      }
+
+      await hub.saveAdminBus({
+        busId: 'aux1',
+        control: { mixName: 'MIX 3', route: 'hiqnet', hiqnet: { ...route, masterObject: '' } },
+      });
+      const limited = (await hub.adminBuses()).find((bus) => bus.busId === 'aux1');
+      assert.equal(limited?.capabilities.busMaster, false);
+      const again = await openIemSocket(18093);
+      try {
+        again.send({ type: 'IEM_HELLO', busId: 'aux1', accessToken: limited?.accessToken ?? '' });
+        await again.waitFor('IEM_NEED_PIN');
+        again.send({ type: 'IEM_LOGIN', pin: '2468' });
+        await again.waitFor('IEM_STATE');
+        again.send({ type: 'IEM_SET_MASTER', levelDb: -1 });
+        const reject = await again.waitFor('IEM_REJECT');
+        assert.match(String(reject.reason), /지원 안 됨/);
+      } finally {
+        again.close();
+      }
+    } finally {
+      await iemWs.stop();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await hub.stop();
+      await mock.stop();
+      if (previousStore === undefined) delete process.env.SMART_MIX_IEM_STORE;
+      else process.env.SMART_MIX_IEM_STORE = previousStore;
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('화면에서 가상 Si Performer로 바꾸면 콘솔 연결로 14개 믹스를 HiQnet으로 조절한다', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-iem-si-'));
+    const previousStore = process.env.SMART_MIX_IEM_STORE;
+    process.env.SMART_MIX_IEM_STORE = path.join(tempDir, 'iem-config.json');
+    const engine = new Stage1Engine({ adapter: new Xr16Adapter({ timeoutMs: 2500 }) });
+    const runtime = new UiRuntime(engine);
+    await runtime.startDefault();
+    const hub = new IemHub(runtime.engine);
+    try {
+      await hub.start();
+      await runtime.connectConsole('MOCK_SI_PERFORMER', '127.0.0.1');
+      hub.setEngine(runtime.engine);
+      const buses = await hub.adminBuses();
+      assert.equal(buses.length, 14);
+      assert.equal(buses[0]?.capabilities.method, 'HIQNET');
+      assert.equal((await runtime.engine.getUiState()).kind, 'SI_PERFORMER');
+      assert.equal(await runtime.engine.applyIemSend('ch01', 0, 'levelDb', -9), true);
+    } finally {
+      await hub.stop();
+      await runtime.stop();
+      if (previousStore === undefined) delete process.env.SMART_MIX_IEM_STORE;
+      else process.env.SMART_MIX_IEM_STORE = previousStore;
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('마스터 주소를 비운 HiQnet 경로는 마스터 조절을 "지원 안 됨"으로 거절한다', async () => {
+    const pool = new HiqnetClientPool();
+    const route = new HiqnetIemRoute(
+      { ...defaultSiPerformerRoute(0, '127.0.0.1'), masterObject: '', sendOnPidBase: 0 },
+      pool,
+    );
+    assert.deepEqual(iemUnsupportedLabels(route.capabilities()), ['채널 켜기·끄기', '내 마스터', '미터']);
+    await assert.rejects(() => route.setMaster(0, -3), /이 콘솔에서는 지원 안 됨: 내 마스터/);
+    await assert.rejects(() => route.setSend('ch01', 0, 'muted', true), /지원 안 됨/);
+    await pool.closeAll();
   });
 });

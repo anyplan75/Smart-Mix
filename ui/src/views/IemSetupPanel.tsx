@@ -7,18 +7,26 @@
 
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { IEM_GUIDE_PATH, type ChannelState } from '@console-ai-hub/shared';
+import {
+  defaultSiPerformerRoute,
+  IEM_GUIDE_PATH,
+  iemUnsupportedLabels,
+  type ChannelState,
+  type IemBusControl,
+  type IemHiqnetRoute,
+} from '@console-ai-hub/shared';
 import type { UiIemBus } from '../protocol.js';
 
 interface IemSetupPanelProps {
   buses: UiIemBus[];
+  consoleHost: string;
   connectedCount: number;
   channels: ChannelState[];
   performer: boolean;
   send: (payload: unknown) => void;
 }
 
-export function IemSetupPanel({ buses, connectedCount, channels, performer, send }: IemSetupPanelProps) {
+export function IemSetupPanel({ buses, consoleHost, connectedCount, channels, performer, send }: IemSetupPanelProps) {
   const [qrBus, setQrBus] = useState<UiIemBus | null>(null);
 
   return (
@@ -55,6 +63,7 @@ export function IemSetupPanel({ buses, connectedCount, channels, performer, send
           <IemBusCard
             key={bus.busId}
             bus={bus}
+            consoleHost={consoleHost}
             channels={channels}
             performer={performer}
             send={send}
@@ -69,12 +78,14 @@ export function IemSetupPanel({ buses, connectedCount, channels, performer, send
 
 function IemBusCard({
   bus,
+  consoleHost,
   channels,
   performer,
   send,
   onQr,
 }: {
   bus: UiIemBus;
+  consoleHost: string;
   channels: ChannelState[];
   performer: boolean;
   send: (payload: unknown) => void;
@@ -190,6 +201,7 @@ function IemBusCard({
           })}
         </div>
       </fieldset>
+      <IemControlFields bus={bus} consoleHost={consoleHost} performer={performer} send={send} />
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
@@ -217,6 +229,147 @@ function IemBusCard({
         </button>
       </div>
     </article>
+  );
+}
+
+const HIQNET_FIELDS: Array<{ key: keyof IemHiqnetRoute; label: string; numeric: boolean }> = [
+  { key: 'host', label: '콘솔 IP', numeric: false },
+  { key: 'port', label: '포트', numeric: true },
+  { key: 'node', label: 'HiQnet 노드 주소 (0 = 자동)', numeric: true },
+  { key: 'sendObject', label: '센드 객체 주소 (VD.객체.객체.객체)', numeric: false },
+  { key: 'sendOnPidBase', label: '1번 채널 센드 켜짐 PID (0 = 안 씀)', numeric: true },
+  { key: 'sendLevelPidBase', label: '1번 채널 센드 음량 PID (0 = 안 씀)', numeric: true },
+  { key: 'masterObject', label: '버스 마스터 객체 주소 (비우면 안 씀)', numeric: false },
+  { key: 'masterLevelPid', label: '버스 마스터 음량 PID', numeric: true },
+];
+
+/** 버스마다 콘솔의 실제 믹스 이름과 제어 주소를 적어 둡니다. QR로 들어온 연주자는 이 값대로 조절합니다 */
+function IemControlFields({
+  bus,
+  consoleHost,
+  performer,
+  send,
+}: {
+  bus: UiIemBus;
+  consoleHost: string;
+  performer: boolean;
+  send: (payload: unknown) => void;
+}) {
+  const busIndex = Math.max(0, Number(bus.busId.replace(/\D/g, '')) - 1);
+  const fallbackHost = consoleHost && consoleHost !== '127.0.0.1' ? consoleHost : '';
+  const initial = (): IemBusControl => ({
+    mixName: bus.control?.mixName ?? '',
+    route: bus.control?.route ?? 'console',
+    hiqnet: bus.control?.hiqnet ?? defaultSiPerformerRoute(busIndex, fallbackHost),
+  });
+  const [draft, setDraft] = useState<IemBusControl>(initial);
+
+  useEffect(() => {
+    setDraft(initial());
+  }, [bus.control]);
+
+  const hiqnet = draft.hiqnet ?? defaultSiPerformerRoute(busIndex, fallbackHost);
+  const setField = (key: keyof IemHiqnetRoute, raw: string, numeric: boolean) => {
+    setDraft((prev) => ({
+      ...prev,
+      hiqnet: { ...hiqnet, [key]: numeric ? Number(raw.replace(/\D/g, '') || 0) : raw },
+    }));
+  };
+  const caps = bus.capabilities;
+  const unsupported = caps ? iemUnsupportedLabels(caps) : [];
+
+  return (
+    <fieldset className="mt-3 rounded-md border border-white/10 p-3" data-testid={`iem-control-${bus.busId}`}>
+      <legend className="px-1 text-sm text-slate-300">실제 믹스 이름·제어 주소</legend>
+      {caps ? (
+        <p className="text-xs text-slate-400" data-testid={`iem-caps-${bus.busId}`}>
+          조절 방식: {caps.methodLabel}
+          {unsupported.length > 0 ? ` · 이 콘솔에서는 지원 안 됨: ${unsupported.join(', ')}` : ' · 모든 인이어 조작 가능'}
+        </p>
+      ) : null}
+      <div className="mt-2 grid gap-3 md:grid-cols-2">
+        <label className="flex flex-col gap-1 text-sm">
+          콘솔에 적힌 믹스 이름
+          <input
+            value={draft.mixName}
+            disabled={performer}
+            placeholder="예: MIX 3"
+            data-testid={`iem-mixname-${bus.busId}`}
+            onChange={(event) => setDraft((prev) => ({ ...prev, mixName: event.target.value }))}
+            className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          조절 방식
+          <select
+            value={draft.route}
+            disabled={performer}
+            data-testid={`iem-route-${bus.busId}`}
+            onChange={(event) =>
+              setDraft((prev) => ({ ...prev, route: event.target.value === 'hiqnet' ? 'hiqnet' : 'console' }))
+            }
+            className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3"
+          >
+            <option value="console">연결된 콘솔로 (자동)</option>
+            <option value="hiqnet">HiQnet 주소 직접 입력 (Si Performer 등)</option>
+          </select>
+        </label>
+        {draft.route === 'hiqnet'
+          ? HIQNET_FIELDS.map((field) => (
+              <label key={field.key} className="flex flex-col gap-1 text-sm">
+                {field.label}
+                <input
+                  value={String(hiqnet[field.key] ?? '')}
+                  disabled={performer}
+                  inputMode={field.numeric ? 'numeric' : 'text'}
+                  data-testid={`iem-hiqnet-${field.key}-${bus.busId}`}
+                  onChange={(event) => setField(field.key, event.target.value, field.numeric)}
+                  className="min-h-11 rounded-md border border-white/10 bg-[#0F1115] px-3 font-mono"
+                />
+              </label>
+            ))
+          : null}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {draft.route === 'hiqnet' ? (
+          <button
+            type="button"
+            disabled={performer}
+            onClick={() =>
+              setDraft((prev) => ({ ...prev, hiqnet: defaultSiPerformerRoute(busIndex, hiqnet.host || fallbackHost, hiqnet.node) }))
+            }
+            className="rounded-md bg-slate-700 px-3 py-2 text-sm"
+          >
+            Si Performer 기본 주소 채우기
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={performer}
+          data-testid={`iem-control-save-${bus.busId}`}
+          onClick={() =>
+            send({
+              type: 'UI_IEM_SAVE',
+              bus: {
+                busId: bus.busId,
+                control:
+                  draft.route === 'hiqnet'
+                    ? { mixName: draft.mixName, route: 'hiqnet', hiqnet }
+                    : { mixName: draft.mixName, route: 'console' },
+              },
+            })
+          }
+          className="rounded-md bg-cyan-400 px-3 py-2 text-sm font-semibold text-black"
+        >
+          제어 주소 저장
+        </button>
+      </div>
+      {draft.route === 'hiqnet' ? (
+        <p className="mt-2 text-xs text-slate-400">
+          기본 주소는 Si 시리즈 해독 자료 기준입니다. 실제 Si Performer 3에서는 아직 확인하지 않았으니, 콘솔에서 값이 안 바뀌면 PID를 고쳐 주세요.
+        </p>
+      ) : null}
+    </fieldset>
   );
 }
 
