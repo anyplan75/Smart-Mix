@@ -13,6 +13,7 @@ import { chmod, cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { ensureDecibriX64 } from './build-decibri-x64.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NODE_VERSION = '22.14.0';
@@ -191,6 +192,12 @@ async function main() {
   await copyPackage('node-osc', path.join(engineOut, 'node_modules'));
   await copyPackage('decibri', path.join(engineOut, 'node_modules'));
   await copyPackage('@decibri/decibri-darwin-arm64', path.join(engineOut, 'node_modules'));
+  // 인텔 맥(아이맥 등)은 npm에 부품이 없어 원본으로 직접 만든 것을 넣습니다
+  const decibriX64 = await ensureDecibriX64();
+  await cp(decibriX64, path.join(engineOut, 'node_modules', '@decibri', 'decibri-darwin-x64'), {
+    recursive: true,
+    filter: (src) => path.basename(src) !== 'BUILT_FROM',
+  });
 
   const armNode = await ensureNode('arm64');
   const x64Node = await ensureNode('x64');
