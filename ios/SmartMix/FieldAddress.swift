@@ -1,14 +1,14 @@
 // Copyright (c) 2026 anyplan. All Rights Reserved.
 // Proprietary and confidential.
 //
-// 아이폰·아이패드가 맥 현장 화면(HTTP 8080)에 붙을 주소를 다룹니다.
+// 아이폰·아이패드가 맥 현장 화면(HTTP 43200)에 붙을 주소를 다룹니다.
 // 핵심 제어는 맥 엔진에 있고, 이 앱은 화면만 엽니다.
 
 import Foundation
 
 enum FieldAddress {
     static let defaultsKey = "smartmix.fieldURL"
-    static let defaultPort = 8080
+    static let defaultPort = 43200
 
     static func savedURL() -> URL? {
         guard let raw = UserDefaults.standard.string(forKey: defaultsKey) else { return nil }

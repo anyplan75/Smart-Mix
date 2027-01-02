@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 스마트 인터컴과 쇼 컨트롤이 붙는 WebSocket 서버입니다.
- * 기본 포트는 9100이고, 5초마다 살아 있는지 확인합니다.
+ * 기본 포트는 43220이고, 5초마다 살아 있는지 확인합니다.
  * 문장 해석은 command-router를 쓰며, 외부 인공지능을 먼저 부릅니다.
  */
 
@@ -20,7 +20,7 @@ import {
 } from '@console-ai-hub/shared';
 import type { Stage1Engine } from '../core/stage1-engine.js';
 
-export const INTERCOM_WS_PORT = 9100;
+export const INTERCOM_WS_PORT = 43220;
 
 /** 명령으로 받을 때 문장 앞에 붙이는 호출어 */
 export const INTERCOM_WAKE_WORDS = ['콘솔아', '음향'] as const;

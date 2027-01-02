@@ -73,7 +73,7 @@ export const LightToolbar = memo(function LightToolbar({
 /** 오른쪽에서 나오는 서랍: 입력 장치, 킥·건반·후렴 감도, 조명 접속 상태 */
 export function LightSettingsDrawer({ view, send, onClose }: LightProps & { onClose: () => void }) {
   const light = view.lightSync;
-  const url = light.lightWsUrl || `ws://${window.location.hostname || '127.0.0.1'}:9102`;
+  const url = light.lightWsUrl || `ws://${window.location.hostname || '127.0.0.1'}:43222`;
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/60" data-testid="light-drawer" onClick={onClose}>
       <aside

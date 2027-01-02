@@ -3,8 +3,8 @@
  * Proprietary and confidential.
  *
  * 현장 실행 입구입니다.
- * 빌드된 화면을 HTTP 8080에서 보여 주고,
- * 인터컴 9100, 화면 소켓 9101, 조명 소켓 9102를 같이 켭니다.
+ * 빌드된 화면을 HTTP 43200에서 보여 주고,
+ * 인터컴 43220, 화면 소켓 43221, 조명 소켓 43222를 같이 켭니다.
  * 엔진 하나만 켜면 맥·윈도우·아이패드 브라우저로 들어올 수 있습니다.
  */
 
@@ -258,12 +258,12 @@ async function main(): Promise<void> {
     const httpClosed = new Promise<void>((resolve) => http.close(() => resolve()));
     http.closeAllConnections();
     await Promise.all([
-      stepWithin('화면 소켓 9101', 600, () => ui.stop()),
+      stepWithin('화면 소켓 43221', 600, () => ui.stop()),
       stepWithin('인이어 소켓', 600, () => iemWs.stop()),
-      stepWithin('인터컴 9100', 600, () => intercom.stop()),
-      stepWithin('조명 9102', 600, () => light.stop()),
+      stepWithin('인터컴 43220', 600, () => intercom.stop()),
+      stepWithin('조명 43222', 600, () => light.stop()),
     ]);
-    await stepWithin('현장 화면 8080', 600, () => httpClosed);
+    await stepWithin('현장 화면 43200', 600, () => httpClosed);
     await stepWithin('HiQnet 연결', 600, () => iem.stop());
     await stepWithin('콘솔 연결', 800, () => runtime.stop());
     console.log('엔진을 정상 종료했습니다.');

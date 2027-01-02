@@ -169,11 +169,11 @@ async function main(): Promise<void> {
 
   await writeLog('현장 감시기를 시작합니다.');
   startEngine();
-  const ready = await waitForHttp('http://127.0.0.1:8080/', 15000);
+  const ready = await waitForHttp('http://127.0.0.1:43200/', 15000);
   if (ready && !opened) {
     opened = true;
-    openBrowser('http://127.0.0.1:8080/');
-    await writeLog('현장 화면 http://127.0.0.1:8080/ 을 열었습니다.');
+    openBrowser('http://127.0.0.1:43200/');
+    await writeLog('현장 화면 http://127.0.0.1:43200/ 을 열었습니다.');
   } else if (!ready) {
     await writeLog('15초 안에 현장 화면이 열리지 않았습니다.');
   }

@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 실제 Ui24R처럼 WebSocket에서 글자 명령에 대답하는 가상 서버입니다.
- * 시험용 기본 포트는 18080입니다. 현장 화면 HTTP가 8080을 쓰므로 겹치지 않게 했습니다.
+ * 시험용 기본 포트는 43280입니다. 현장 화면 HTTP가 43200을 쓰므로 겹치지 않게 했습니다.
  * 실제 장비의 80 포트와는 다릅니다.
  */
 
@@ -19,7 +19,7 @@ import {
 } from '../core/channel-detail.js';
 import { dbToUiMix, sleep, uiMixToDb } from '../core/units.js';
 
-export const MOCK_UI24R_PORT = 18080;
+export const MOCK_UI24R_PORT = 43280;
 
 export interface MockUi24rOptions {
   host?: string;

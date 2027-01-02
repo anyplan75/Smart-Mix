@@ -11,7 +11,7 @@ import os from 'node:os';
 import { isFieldLanHost } from '@console-ai-hub/shared';
 
 /** 현장 화면 HTTP 포트. static-host와 같은 숫자입니다 */
-export const FIELD_HTTP_PORT = 8080;
+export const FIELD_HTTP_PORT = 43200;
 
 type NetworkMap = ReturnType<typeof os.networkInterfaces>;
 

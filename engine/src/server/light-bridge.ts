@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 조명 신호를 스마트 라이트로 보냅니다.
- * WebSocket 9102와 OSC(UDP)를 같이 쓰며, 초당 최대 30회만 보냅니다.
+ * WebSocket 43222와 OSC(UDP, 기본 43223)를 같이 쓰며, 초당 최대 30회만 보냅니다.
  * 연동이 꺼져 있으면 꺼짐 상태만 보내고, 수동 조작 중에는 해당 신호를 잠시 보류합니다.
  */
 
@@ -13,9 +13,9 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { LightMessage, ManualOverrideMessage } from '@console-ai-hub/shared';
 
 /** 조명 WebSocket 기본 포트 */
-export const LIGHT_WS_PORT = 9102;
+export const LIGHT_WS_PORT = 43222;
 /** 조명 OSC 기본 포트. 현장에서 바꿀 수 있습니다 */
-export const LIGHT_OSC_PORT = 9103;
+export const LIGHT_OSC_PORT = 43223;
 /** 초당 보낼 수 있는 최대 횟수 */
 export const LIGHT_SEND_LIMIT_PER_SEC = 30;
 

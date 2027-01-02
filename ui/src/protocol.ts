@@ -14,7 +14,7 @@ import type {
   IemControlCapabilities,
 } from '@console-ai-hub/shared';
 
-export const UI_WS_PORT = 9101;
+export const UI_WS_PORT = 43221;
 export const RECONNECT_MS = 2000;
 
 export interface UiLogEntry {

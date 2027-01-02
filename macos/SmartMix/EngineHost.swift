@@ -1,20 +1,20 @@
 // Copyright (c) 2026 anyplan. All Rights Reserved.
 // Proprietary and confidential.
 //
-// 맥 앱은 앱 안의 현장 엔진을 켜고, 웹 화면(HTTP 8080)을 엽니다.
+// 맥 앱은 앱 안의 현장 엔진을 켜고, 웹 화면(HTTP 43200)을 엽니다.
 // 콘솔 제어와 소리 분석은 엔진이 합니다.
 
 import Foundation
 
 final class EngineHost {
-    static let fieldURL = URL(string: "http://127.0.0.1:8080/")!
+    static let fieldURL = URL(string: "http://127.0.0.1:43200/")!
     static let userRecordName = "마지막-엔진기록.txt"
     private var process: Process?
     private(set) var startedByApp = false
     private(set) var lastRecordPath = ""
 
-    /// 엔진이 여는 포트: 현장 화면 8080, 인터컴 9100, 화면 소켓 9101, 조명 9102
-    static let enginePorts: [UInt16] = [8080, 9100, 9101, 9102]
+    /// 엔진이 여는 포트: 현장 화면 43200, 인터컴 43220, 화면 소켓 43221, 조명 43222
+    static let enginePorts: [UInt16] = [43200, 43220, 43221, 43222]
     static let pidRecordName = "engine.pid"
     static let stopPath = "/__smartmix/stop"
 

@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 화면을 시험할 때 가상 XR16과 화면용 서버를 같이 켭니다.
- * 소리-조명 연동과 9102도 같이 켜서, 현장 화면 패널을 바로 시험할 수 있습니다.
+ * 소리-조명 연동과 43222도 같이 켜서, 현장 화면 패널을 바로 시험할 수 있습니다.
  */
 
 import { Xr16Adapter } from '../adapters/xr16.js';

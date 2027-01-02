@@ -7,7 +7,13 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
   server: {
     host: true,
-    port: 5173,
+    port: 43230,
+    strictPort: true,
+  },
+  preview: {
+    host: true,
+    port: 43230,
+    strictPort: true,
   },
   resolve: mode === 'profile' ? { alias: [{ find: /^react-dom\/client$/, replacement: 'react-dom/profiling' }] } : {},
   build: {

@@ -12,7 +12,7 @@
  *   레벨 미터가 도는 동안 버튼·탭·페이더·EQ 그래프가 몇 번 다시 그려지는지 셉니다.
  * - 미터 도중 버튼 반응 시간, 페이더 드래그 중 프레임 간격·긴 작업·전송 간격을 잽니다.
  *
- * 가상 콘솔의 미터는 고정값이라, 화면 소켓(9101)에 초당 30번 무작위 UI_METERS를 넣어 실제 콘솔처럼 흔듭니다.
+ * 가상 콘솔의 미터는 고정값이라, 화면 소켓(43221)에 초당 30번 무작위 UI_METERS를 넣어 실제 콘솔처럼 흔듭니다.
  *
  * 실행: pnpm test:ui  (빌드 + 측정용 빌드 + 이 시험)
  * 결과: 단계별 통과/실패와 성능 수치를 출력하고, --json <파일>을 주면 수치를 파일로도 남깁니다.
@@ -35,9 +35,9 @@ const argValue = (name) => {
 const uiDist = path.resolve(argValue('--dist') ?? path.join(root, 'ui', 'dist-profile'));
 const jsonOut = argValue('--json');
 const chromePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const ENGINE_PORTS = [8080, 9100, 9101, 9102];
+const ENGINE_PORTS = [43200, 43220, 43221, 43222];
 const DEBUG_PORT = 9333;
-const APP = 'http://127.0.0.1:8080';
+const APP = 'http://127.0.0.1:43200';
 
 const results = [];
 const metrics = {};
@@ -131,7 +131,7 @@ const PAGE_HOOK = `(() => {
   window.WebSocket = class extends Native {
     constructor(url, protocols) {
       super(url, protocols);
-      if (!String(url).includes(':9101')) return;
+      if (!String(url).includes(':43221')) return;
       sockets.push(this);
       this.addEventListener('message', (event) => {
         try {
@@ -146,7 +146,7 @@ const PAGE_HOOK = `(() => {
       });
     }
     send(data) {
-      if (String(this.url).includes(':9101')) window.__smxSent.push({ t: performance.now(), data: String(data) });
+      if (String(this.url).includes(':43221')) window.__smxSent.push({ t: performance.now(), data: String(data) });
       return super.send(data);
     }
   };
@@ -509,7 +509,7 @@ async function main() {
   };
 
   try {
-    await waitUntil(async () => (await fetch(`${APP}/`).catch(() => null))?.ok === true, 20000, '엔진 화면(8080)');
+    await waitUntil(async () => (await fetch(`${APP}/`).catch(() => null))?.ok === true, 20000, '엔진 화면(43200)');
     await waitUntil(async () => (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/version`).catch(() => null))?.ok === true, 15000, '크롬');
     await runSuite();
   } catch (error) {

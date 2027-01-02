@@ -1695,8 +1695,8 @@ describe('개인 인이어 안내 페이지', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('연주자 주소는 엔진 내부망 IP·8080·버스·접속 열쇠로 만든다', () => {
-    assert.equal(buildIemUrl('192.168.0.20', 8080, 'aux3', 'abc123'), 'http://192.168.0.20:8080/iem/aux3?t=abc123');
+  it('연주자 주소는 엔진 내부망 IP·43200·버스·접속 열쇠로 만든다', () => {
+    assert.equal(buildIemUrl('192.168.0.20', 43200, 'aux3', 'abc123'), 'http://192.168.0.20:43200/iem/aux3?t=abc123');
   });
 
   it('100.x(테일스케일)·루프백은 현장 주소로 쓰지 않는다', () => {
@@ -1736,7 +1736,7 @@ describe('개인 인이어 안내 페이지', () => {
         Array.from({ length: cards.length }, (_, i) => `aux${i + 1}`),
       );
       for (const card of cards) {
-        assert.match(card.url, new RegExp(`^http://[^/]+:8080/iem/${card.busId}\\?t=[0-9a-f]+$`));
+        assert.match(card.url, new RegExp(`^http://[^/]+:43200/iem/${card.busId}\\?t=[0-9a-f]+$`));
         assert.doesNotMatch(card.url, /\/\/100\./);
       }
       assert.equal(cards[0]?.performerName, state.channels.ch01?.name);
@@ -2250,7 +2250,7 @@ describe('폰 센드 → 감독 화면', () => {
 });
 
 describe('엔진 종료와 포트', () => {
-  const enginePorts = [8080, 9100, 9101, 9102];
+  const enginePorts = [43200, 43220, 43221, 43222];
   const logs: string[] = [];
   const engineDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -2296,19 +2296,19 @@ describe('엔진 종료와 포트', () => {
 
   /** 아이패드·폰·조명 화면이 붙어 있는 상태를 흉내 냅니다 */
   const attachClients = async () => {
-    const urls = ['ws://127.0.0.1:8080/iem-ws', 'ws://127.0.0.1:9100', 'ws://127.0.0.1:9101', 'ws://127.0.0.1:9102'];
+    const urls = ['ws://127.0.0.1:43200/iem-ws', 'ws://127.0.0.1:43220', 'ws://127.0.0.1:43221', 'ws://127.0.0.1:43222'];
     const sockets = urls.map((url) => new WebSocket(url));
     await Promise.all(sockets.map((socket) => new Promise((resolve) => {
       socket.once('open', resolve);
       socket.once('error', resolve);
     })));
-    await (await fetch('http://127.0.0.1:8080/', { keepalive: true })).text();
+    await (await fetch('http://127.0.0.1:43200/', { keepalive: true })).text();
     return () => sockets.forEach((socket) => socket.terminate());
   };
 
   it('SIGTERM·SIGINT·정지 요청 모두 4개 포트를 닫고, 바로 다시 켜도 충돌하지 않는다', async (t) => {
     if (!(await allFree())) {
-      t.skip('8080·9100·9101·9102 중 이미 쓰는 포트가 있어 건너뜁니다');
+      t.skip('43200·43220·43221·43222 중 이미 쓰는 포트가 있어 건너뜁니다');
       return;
     }
     const dataDir = await mkdtemp(path.join(os.tmpdir(), 'smartmix-ports-'));
@@ -2336,14 +2336,14 @@ describe('엔진 종료와 포트', () => {
       };
       assert.equal(record.watchdogPid, second.pid);
       assert.ok(record.enginePid > 1 && record.stopToken.length >= 32);
-      const wrong = await fetch('http://127.0.0.1:8080/__smartmix/stop', {
+      const wrong = await fetch('http://127.0.0.1:43200/__smartmix/stop', {
         method: 'POST',
         headers: { 'X-Smart-Mix-Stop-Token': 'x'.repeat(record.stopToken.length) },
       });
       assert.equal(wrong.status, 403);
-      const noHeader = await fetch('http://127.0.0.1:8080/__smartmix/stop', { method: 'POST' });
+      const noHeader = await fetch('http://127.0.0.1:43200/__smartmix/stop', { method: 'POST' });
       assert.equal(noHeader.status, 403);
-      const ok = await fetch('http://127.0.0.1:8080/__smartmix/stop', {
+      const ok = await fetch('http://127.0.0.1:43200/__smartmix/stop', {
         method: 'POST',
         headers: { 'X-Smart-Mix-Stop-Token': record.stopToken },
       });

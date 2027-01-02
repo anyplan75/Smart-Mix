@@ -3,6 +3,7 @@
  * Proprietary and confidential.
  *
  * 가상 Si Performer (HiQnet TCP) 입니다. 실제 콘솔 없이 HiQnet 연결기와 개인 인이어를 시험합니다.
+ * 기본 포트는 43281입니다. 실제 콘솔의 HiQnet 3804와는 다릅니다.
  * DiscoInfo에 답하고, 세션 열기(Hello)를 먼저 요청하며, MultiParamGet/Set을 주고받습니다.
  * 없는 주소를 물으면 오류 머리말로 답합니다. 실제 콘솔의 세부 동작과 다를 수 있습니다.
  */
@@ -36,7 +37,7 @@ import {
   type HiqnetParam,
 } from '../adapters/hiqnet/protocol.js';
 
-export const MOCK_SI_PERFORMER_PORT = 13804;
+export const MOCK_SI_PERFORMER_PORT = 43281;
 export const MOCK_SI_PERFORMER_NODE = 0x0033;
 
 export interface MockSiPerformerOptions {

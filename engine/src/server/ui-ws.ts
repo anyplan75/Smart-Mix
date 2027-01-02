@@ -3,7 +3,7 @@
  * Proprietary and confidential.
  *
  * 원격 화면 전용 WebSocket 서버입니다.
- * 기본 포트는 9101이고, 미터는 초당 25회로 묶어 보냅니다.
+ * 기본 포트는 43221이고, 미터는 초당 25회로 묶어 보냅니다.
  * 화면이 처음 붙을 때만 전체 상태(UI_STATE)를 보내고, 그다음은 바뀐 채널·값만 CHANNEL_PATCH로 보냅니다.
  * 미터(UI_METERS)는 달라진 채널만 0.5 dB 단위로, 조명 상태(UI_LIGHT_STATE)는 바뀔 때만 보냅니다.
  */
@@ -22,7 +22,7 @@ import type { LightSyncRuntime } from '../audio/light-sync-runtime.js';
 import type { IemHub } from './iem-ws.js';
 import { baselineOf, diffMeters, diffUiState, type UiStateBaseline } from './ui-state-diff.js';
 
-export const UI_WS_PORT = 9101;
+export const UI_WS_PORT = 43221;
 /** 초당 25회. 20~30회 범위 안입니다 */
 export const METER_INTERVAL_MS = 40;
 
@@ -258,7 +258,7 @@ export class UiWsServer {
   }
 
   private enqueueWork(task: () => Promise<void>): Promise<void> {
-    // 화면 상태 읽기가 한 번 실패해도 현장 서버(8080)는 끄지 않습니다.
+    // 화면 상태 읽기가 한 번 실패해도 현장 서버(43200)는 끄지 않습니다.
     const run = this.workChain.then(task, task).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : '화면 상태를 읽지 못했습니다';
       console.error(`화면 상태 갱신 실패: ${message}`);

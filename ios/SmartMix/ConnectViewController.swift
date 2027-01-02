@@ -27,7 +27,7 @@ final class ConnectViewController: UIViewController, UITextFieldDelegate {
         hint.numberOfLines = 0
         hint.textAlignment = .center
 
-        field.placeholder = "맥 주소 또는 http://주소:8080"
+        field.placeholder = "맥 주소 또는 http://주소:43200"
         field.text = FieldAddress.savedURL()?.absoluteString
         field.keyboardType = .URL
         field.autocapitalizationType = .none
