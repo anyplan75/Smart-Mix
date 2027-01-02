@@ -9,10 +9,16 @@ import Foundation
 enum FieldAddress {
     static let defaultsKey = "smartmix.fieldURL"
     static let defaultPort = 43200
+    /// 예전 빌드가 쓰던 현장 번호. 맥 빌드 13부터는 43200으로 바꿉니다.
+    static let legacyPort = 8080
 
     static func savedURL() -> URL? {
         guard let raw = UserDefaults.standard.string(forKey: defaultsKey) else { return nil }
-        return normalize(raw)
+        guard let url = normalize(raw) else { return nil }
+        if url.absoluteString != raw {
+            save(url)
+        }
+        return url
     }
 
     static func save(_ url: URL) {
@@ -32,8 +38,10 @@ enum FieldAddress {
         if parts.scheme?.lowercased() != "http" && parts.scheme?.lowercased() != "https" {
             return nil
         }
-        if parts.port == nil && parts.scheme?.lowercased() == "http" {
-            parts.port = defaultPort
+        if parts.scheme?.lowercased() == "http" {
+            if parts.port == nil || parts.port == legacyPort {
+                parts.port = defaultPort
+            }
         }
         if parts.path.isEmpty {
             parts.path = "/"
